@@ -475,7 +475,7 @@ local Overrides = {
 				return { "ShowFaPlusWindow" }
 			end
 
-			return { "ShowFaPlusWindow", "ShowExScore", "ShowFaPlusPane", "SmallerWhite" }
+			return { "ShowFaPlusWindow", "ShowExScore", "ShowHardEXScore", "ShowFaPlusPane", "SmallerWhite" }
 		end,
 		LoadSelections = function(self, list, pn)
 			local mods = SL[ToEnumShortString(pn)].ActiveModifiers
@@ -486,8 +486,9 @@ local Overrides = {
 
 			list[1] = mods.ShowFaPlusWindow or false
 			list[2] = mods.ShowExScore or false
-			list[3] = mods.ShowFaPlusPane or false
-			list[4] = mods.SmallerWhite or false
+			list[3] = mods.ShowHardEXScore or false
+			list[4] = mods.ShowFaPlusPane or false
+			list[5] = mods.SmallerWhite or false
 			return list
 		end,
 		SaveSelections = function(self, list, pn)
@@ -506,10 +507,11 @@ local Overrides = {
 
 			mods.ShowFaPlusWindow = list[1]
 			mods.ShowExScore = list[2]
-			mods.ShowFaPlusPane = list[3]
-			mods.SmallerWhite = list[4]
+			mods.ShowHardEXScore = list[3]
+			mods.ShowFaPlusPane = list[4]
+			mods.SmallerWhite = list[5]
 			-- Default to FA+ pane if either options are active.
-			sl_pn.EvalPanePrimary = ((list[1] or list[2]) and list[3]) and 2 or 1
+			sl_pn.EvalPanePrimary = ((list[1] or list[2]) and list[4]) and 2 or 1
 		end
 	},
 	-------------------------------------------------------------------------
@@ -846,10 +848,19 @@ local Overrides = {
 	-------------------------------------------------------------------------
 	TimingWindows = {
 		Values = function()
-			return {
-				{true,true,true,true,true},
-				{true,true,true,false,false},
-			}
+			if SL.Global.GameMode == "Casual" then
+				return {
+					{true,true,true,true,true},
+					{true,true,true,false,false},
+				}
+			else
+				return {
+					{true,true,true,true,true},   -- None
+					{true,true,true,true,false},  -- W5s
+					{true,true,true,false,false}, -- W4s + W5s
+					{false,false,true,true,true}, -- W1s + W2s
+				}
+			end
 		end,
 		Choices = function()
 			local tns = "TapNoteScore" .. (SL.Global.GameMode=="ITG" and "" or SL.Global.GameMode)
@@ -857,6 +868,10 @@ local Overrides = {
 			if SL.Global.GameMode=="Casual" then
 				local idx = 2
 				t[idx] = THEME:GetString(tns,"W4").."s + "..t[idx-1]
+			else
+				t[2] = THEME:GetString(tns,"W5").."s"
+				t[3] = THEME:GetString(tns,"W4").."s + "..t[2]
+				t[4] = THEME:GetString(tns,"W1").."s + "..THEME:GetString(tns,"W2").."s"
 			end
 			return t
 		end,
@@ -864,7 +879,7 @@ local Overrides = {
 			local mods, playeroptions = GetModsAndPlayerOptions(pn)
 			-- First determine the set of actual enabled windows.
 			local windows = {true,true,true,true,true}
-			if SL.Global.Gamemode == "Casual" then
+			if SL.Global.GameMode == "Casual" then
 				windows[4] = false
 				windows[5] = false
 				list[2] = true
@@ -881,7 +896,6 @@ local Overrides = {
 				if list[i] then
 					mods.TimingWindows = self.Values[i]
 					playeroptions:ResetDisabledTimingWindows()
-					if SL.Global.GameMode == "ITG" then return end
 					for i,enabled in ipairs(mods.TimingWindows) do
 						if not enabled then
 							playeroptions:DisableTimingWindow("TimingWindow_W"..i)

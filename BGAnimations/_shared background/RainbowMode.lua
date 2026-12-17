@@ -65,7 +65,9 @@ local anim_data = {
 	a = {0.3,0.2,0.2,0.2,0.3,0.3,0.2,0.3,0.2,0.2,0.3,0.2,0.2,0.2,0.3,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2}
 }
 
-for i=1,25 do
+-- Fewer full-screen overdraw layers than the original 25 (see Normal.lua for why
+-- the layer count matters for perf) - still enough for the "spirograph" look.
+for i=1,12 do
 	af2[#af2+1] = LoadActor(file)..{
 		InitCommand=function(self)
 			self:zoom(1.3)

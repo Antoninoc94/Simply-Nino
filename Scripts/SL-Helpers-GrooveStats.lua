@@ -1,5 +1,3 @@
-local download_queue = {}
-
 GrooveStatsURL = function()
 	-- For test GrooveStats responses, create a file called GrooveStats_UAT.txt
 	-- in your theme's Other directory. To toggle between live and UAT, delete/rename this file.
@@ -784,62 +782,54 @@ DownloadEventUnlock = function(url, unlockName, packName)
 					-- Downloads are usually of the form:
 					--    /Downloads/<name>.zip/<song_folders/
 					local destinationPack = "/Songs/"..packName.."/"
-					if not SL.Global.IsGameplay then
-						if not FILEMAN:Unzip("/Downloads/"..downloadfile, destinationPack) then
-							downloadInfo.ErrorMessage = "Failed to Unzip!"
-						else
-							if SL.GrooveStats.UnlocksCache[url] == nil then
-								SL.GrooveStats.UnlocksCache[url] = {}
-							end
-							SL.GrooveStats.UnlocksCache[url][packName] = true
-							
-							SL.NewDownloadsCompleted = true
-							MESSAGEMAN:Broadcast("NewDownloadsCompleted")
-
-							-- If Pack.ini doesn't exist (new unlock for this player), create it.
-							local group = string.lower(packName)
-							local year = 2026
-							local packIniPath = destinationPack.."Pack.ini"
-							if string.find(group, "itl online "..year.." unlocks") then
-								if not FILEMAN:DoesFileExist(packIniPath) then
-									IniFile.WriteFile(packIniPath, {
-										["Group"]={
-											["Version"]=1,
-											["DisplayTitle"]=packName,
-											["TranslitTitle"]=packName,
-											["SortTitle"]=packName,
-											["Series"]="ITL Online",
-											["Year"]=year,
-											["Banner"]="",
-											["SyncOffset"]="NULL",
-										}
-									})
-								end
-							elseif string.find(group, "stamina rpg 10 unlocks") then
-								if not FILEMAN:DoesFileExist(packIniPath) then
-									IniFile.WriteFile(packIniPath, {
-										["Group"]={
-											["Version"]=1,
-											["DisplayTitle"]=packName,
-											["TranslitTitle"]=packName,
-											["SortTitle"]=packName,
-											["Series"]="Stamina RPG",
-											["Year"]=year,
-											["Banner"]="",
-											["SyncOffset"]="ITG",
-										}
-									})
-								end
-							end
-
-							WriteUnlocksCache()
-						end
+					if not FILEMAN:Unzip("/Downloads/"..downloadfile, destinationPack) then
+						downloadInfo.ErrorMessage = "Failed to Unzip!"
 					else
 						if SL.GrooveStats.UnlocksCache[url] == nil then
 							SL.GrooveStats.UnlocksCache[url] = {}
 						end
 						SL.GrooveStats.UnlocksCache[url][packName] = true
-						download_queue[#download_queue+1] = {downloadfile, packName}
+						
+						SL.NewDownloadsCompleted = true
+						MESSAGEMAN:Broadcast("NewDownloadsCompleted")
+
+						-- If Pack.ini doesn't exist (new unlock for this player), create it.
+						local group = string.lower(packName)
+						local year = 2026
+						local packIniPath = destinationPack.."Pack.ini"
+						if string.find(group, "itl online "..year.." unlocks") then
+							if not FILEMAN:DoesFileExist(packIniPath) then
+								IniFile.WriteFile(packIniPath, {
+									["Group"]={
+										["Version"]=1,
+										["DisplayTitle"]=packName,
+										["TranslitTitle"]=packName,
+										["SortTitle"]=packName,
+										["Series"]="ITL Online",
+										["Year"]=year,
+										["Banner"]="",
+										["SyncOffset"]="NULL",
+									}
+								})
+							end
+						elseif string.find(group, "stamina rpg 10 unlocks") then
+							if not FILEMAN:DoesFileExist(packIniPath) then
+								IniFile.WriteFile(packIniPath, {
+									["Group"]={
+										["Version"]=1,
+										["DisplayTitle"]=packName,
+										["TranslitTitle"]=packName,
+										["SortTitle"]=packName,
+										["Series"]="Stamina RPG",
+										["Year"]=year,
+										["Banner"]="",
+										["SyncOffset"]="ITG",
+									}
+								})
+							end
+						end
+
+						WriteUnlocksCache()
 					end
 				else
 					downloadInfo.ErrorMessage = "Download is not a Zip!"
@@ -850,62 +840,6 @@ DownloadEventUnlock = function(url, unlockName, packName)
 			end
 		end,
 	}
-end
-
--- -----------------------------------------------------------------------
--- Unzips downloads that were completed during gameplay
-UnzipQueue = function()
-	local completed_queue = download_queue
-	download_queue = {}
-	for download in ivalues(completed_queue) do
-		local downloadfile = download[1]
-		local packName = download[2]
-		local destinationPack = "/Songs/"..packName.."/"
-		if not FILEMAN:Unzip("/Downloads/"..downloadfile, destinationPack) then
-			downloadInfo.ErrorMessage = "Failed to Unzip!"
-		else
-			SL.NewDownloadsCompleted = true
-			MESSAGEMAN:Broadcast("NewDownloadsCompleted")
-
-			-- If Pack.ini doesn't exist (new unlock for this player), create it.
-			local group = string.lower(packName)
-			local year = 2026
-			local packIniPath = destinationPack.."Pack.ini"
-			if string.find(group, "itl online "..year.." unlocks") then
-				if not FILEMAN:DoesFileExist(packIniPath) then
-					IniFile.WriteFile(packIniPath, {
-						["Group"]={
-							["Version"]=1,
-							["DisplayTitle"]=packName,
-							["TranslitTitle"]=packName,
-							["SortTitle"]=packName,
-							["Series"]="ITL Online",
-							["Year"]=year,
-							["Banner"]="",
-							["SyncOffset"]="NULL",
-						}
-					})
-				end
-			elseif string.find(group, "stamina rpg 10 unlocks") then
-				if not FILEMAN:DoesFileExist(packIniPath) then
-					IniFile.WriteFile(packIniPath, {
-						["Group"]={
-							["Version"]=1,
-							["DisplayTitle"]=packName,
-							["TranslitTitle"]=packName,
-							["SortTitle"]=packName,
-							["Series"]="Stamina RPG",
-							["Year"]=year,
-							["Banner"]="",
-							["SyncOffset"]="ITG",
-						}
-					})
-				end
-			end
-
-			WriteUnlocksCache()
-		end
-	end
 end
 
 -- -----------------------------------------------------------------------
@@ -1199,8 +1133,7 @@ GetPlayerOptionsJsonForGrooveStats = function(player)
 	local visualDelay = SL[pn].ActiveModifiers.VisualDelay:gsub("ms","")/1
 
 	-- Similarly, BackgroundFilter has options that directly map to numbers.
-	local value = SL[pn].ActiveModifiers.BackgroundFilter
-	local backgroundFilter = value and value or 0
+	local backgroundFilter = SL[pn].ActiveModifiers.BackgroundFilter or 0
 
 	-- HideLookeahead is stored as a boolean in SL, but we want to save it as
 	-- a number in GrooveStats.\
@@ -1275,14 +1208,7 @@ SetPlayerOptionsJsonFromGroovestats = function(player, jsonStr)
 					elseif key == "VisualDelay" then
 						SL[pn].ActiveModifiers[key] = value.."ms"
 					elseif key == "BackgroundFilter" then
-						local FilterAlpha = BackgroundFilterValues()
-						-- Check if the value exists in the FilterAlpha table.
-						for filterName, alpha in pairs(FilterAlpha) do
-							if alpha == value then
-								SL[pn].ActiveModifiers[key] = filterName
-								break
-							end
-						end
+						SL[pn].ActiveModifiers[key] = value
 					elseif key == "HideLookahead" then
 						SL[pn].ActiveModifiers[key] = (value > 0) and true or false
 					else

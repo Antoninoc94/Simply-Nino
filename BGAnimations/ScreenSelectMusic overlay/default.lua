@@ -4,8 +4,6 @@ local af = Def.ActorFrame{
 	-- If we're here in SelectMusic, set GameplayReloadCheck to false, signifying that the next
 	-- time ScreenGameplay loads, it should have a properly animated entrance.
 	InitCommand=function(self)
-		SL.Global.IsGameplay = false
-		UnzipQueue()
 		SL.Global.GameplayReloadCheck = false
 		generateFavoritesForMusicWheel()
 		
@@ -92,6 +90,9 @@ local af = Def.ActorFrame{
 	-- The GrooveStats leaderboard that can (maybe) be accessed from the SortMenu
 	-- This is only added in "dance" mode and if the service is available.
 	LoadActor("./Leaderboard.lua"),
+
+	-- The Arrow Cloud leaderboard (accessed from SortMenu)
+	LoadActor("./ACLeaderboard.lua"),
 
 	LoadActor("./SongSearch/default.lua"),
 }

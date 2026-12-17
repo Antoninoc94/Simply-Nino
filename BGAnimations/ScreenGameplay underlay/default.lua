@@ -3,8 +3,6 @@ if PREFSMAN:GetPreference("MenuTimer") then
 	SL.Global.MenuTimer.ScreenSelectMusic = ThemePrefs.Get("ScreenSelectMusicMenuTimer")
 end
 
-SL.Global.IsGameplay = true
-
 local Players = GAMESTATE:GetHumanPlayers()
 local holdingCtrl = false
 
@@ -84,6 +82,7 @@ for player in ivalues(Players) do
 
 	t[#t+1] = LoadActor("./PerPlayer/UpperNPSGraph.lua", player)
 	t[#t+1] = LoadActor("./PerPlayer/Score.lua", player)
+	t[#t+1] = LoadActor("./PerPlayer/ScoreHardEx.lua", player)
 	t[#t+1] = LoadActor("./PerPlayer/DifficultyMeter.lua", player)
 	t[#t+1] = LoadActor("./PerPlayer/LifeMeter/default.lua", player)
 	t[#t+1] = LoadActor("./PerPlayer/TargetScore/default.lua", player)

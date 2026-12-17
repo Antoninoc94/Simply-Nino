@@ -1,1 +1,15 @@
 .DS_Store
+Modules/Tinkering.lua
+.vscode/
+.github/copilot-instructions.md
+deploy.sh
+CLAUDE.md
+tools/
+deploy-golf.sh
+# Local debug captures and engine log dumps -- never part of a release
+log.txt
+tmp/
+*:Zone.Identifier
+
+# Abandoned evaluation-screen golf experiment, kept for reference only
+Other/golf-eval-stash/

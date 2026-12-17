@@ -32,7 +32,10 @@ local t = Def.ActorFrame {
 	end
 }
 
-for i=1,10 do
+-- Fewer full-screen alpha-blended layers here than the original 10 - each one is a
+-- continuously UV-scrolling, full-screen overdraw pass redrawn every frame on every
+-- menu screen, so the layer count directly drives fill-rate cost.
+for i=1,5 do
 	t[#t+1] = Def.Sprite {
 		Texture=file,
 		InitCommand=function(self)

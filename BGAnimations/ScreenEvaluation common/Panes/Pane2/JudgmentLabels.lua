@@ -2,7 +2,7 @@ local player, controller = unpack(...)
 
 local pn = ToEnumShortString(player)
 local stats = STATSMAN:GetCurStageStats():GetPlayerStageStats(pn)
-local styletype = ToEnumShortString(GAMESTATE:GetCurrentStyle():GetStyleType())
+
 local firstToUpper = function(str)
     return (str:gsub("^%l", string.upper))
 end
@@ -129,42 +129,50 @@ end
 for index, label in ipairs(RadarCategories) do
 	if index == 1 then
 		text = nil
+    local textHardEx = "H.EX"
+		local showHardEX = true
+
 		if SL[pn].ActiveModifiers.ShowExScore then
 			text = "ITG"
 		else
 			text = "EX"
 		end
 
-		if (styletype == "TwoPlayersSharedSides") then
-			t[#t+1] = LoadFont(ThemePrefs.Get("ThemeFont") == "Common" and "Wendy/_wendy small"
-							or ThemePrefs.Get("ThemeFont") == "Mega" and "Mega/_mega font"
-							or ThemePrefs.Get("ThemeFont") == "Unprofessional" and "Unprofessional/_unprofessional small")..{
-				Text=controller == PLAYER_1 and "P1" or "P2",
-				InitCommand=function(self) self:zoom(0.5):horizalign(right) end,
-				BeginCommand=function(self)
-					self:x( (controller == PLAYER_1 and -160) or 90 )
-					self:y(38)
-					self:diffuse( controller == PLAYER_1 and Color.Blue or Color.Red )
-				end
-			}
-		else
-			t[#t+1] = LoadFont(ThemePrefs.Get("ThemeFont") == "Common" and "Wendy/_wendy small"
-							or ThemePrefs.Get("ThemeFont") == "Mega" and "Mega/_mega font"
-							or ThemePrefs.Get("ThemeFont") == "Unprofessional" and "Unprofessional/_unprofessional small")..{
-				Text=text,
-				InitCommand=function(self) self:zoom(0.5):horizalign(right) end,
-				BeginCommand=function(self)
-					self:x( (controller == PLAYER_1 and -160) or 82 )
-					self:y(38)
 
-					if SL[pn].ActiveModifiers.ShowExScore then
-						self:diffuse(Color.White)
-					else
-						self:diffuse( SL.JudgmentColors[SL.Global.GameMode][1] )
-					end
+		t[#t+1] = LoadFont(ThemePrefs.Get("ThemeFont") == "Common" and "Wendy/_wendy small"
+							or ThemePrefs.Get("ThemeFont") == "Mega" and "Mega/_mega font"
+							or ThemePrefs.Get("ThemeFont") == "Unprofessional" and "Unprofessional/_unprofessional small")..{
+			Text=text,
+			InitCommand=function(self) self:zoom(0.5):horizalign(right) end,
+			BeginCommand=function(self)
+				self:x( (controller == PLAYER_1 and -160) or 82 )
+				self:y(38)
+
+				if SL[pn].ActiveModifiers.ShowExScore then
+					self:diffuse(Color.White)
+				else
+					self:diffuse( SL.JudgmentColors[SL.Global.GameMode][1] )
 				end
-			}
-		end
+			  self:playcommand("Marquee")
+			end,
+			MarqueeCommand=function(self)        
+				if not SL[pn].ActiveModifiers.ShowHardEXScore or not SL[pn].ActiveModifiers.ShowExScore then
+					return
+				end
+				if showHardEX then
+					self:settext(textHardEx)
+					self:diffuse(color('#FF00CC'))
+					self:x( (controller == PLAYER_1 and -145) or 105 )
+					showHardEX = false
+				else
+					self:x( (controller == PLAYER_1 and -160) or 90 )
+					self:settext(text)
+					self:diffuse(Color.White)
+					showHardEX = true
+				end
+				self:sleep(2):queuecommand("Marquee")
+      end
+		}
 	end
 
 	local performance = stats:GetRadarActual():GetValue( "RadarCategory_"..firstToUpper(EnglishRadarCategories[label]) )

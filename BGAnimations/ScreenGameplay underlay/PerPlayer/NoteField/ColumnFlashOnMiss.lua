@@ -5,6 +5,10 @@ local player = ...
 local mods = SL[ToEnumShortString(player)].ActiveModifiers
 local columns = {}
 
+local metrics = SL.Metrics[SL.Global.GameMode]
+-- a flag to determine if we are using a GameMode that utilizes FA+ timing windows
+local FAplus = (metrics.PercentScoreWeightW1 == metrics.PercentScoreWeightW2)
+
 local NumColumns = GAMESTATE:GetCurrentStyle():ColumnsPerPlayer()
 local IsReversedColumn = function(player, columnIndex)
 	local rColumns = {}
@@ -105,15 +109,15 @@ local FlashColumn=function(self, params)
 	for _, col_idx in ipairs(cols_to_flash) do
 		if (tns == "Miss" or tns == "MissedHold") and mods.FlashMiss then
 			columns[col_idx]:playcommand("Flash", {tns=tns})
-		elseif tns == "W5" and mods.FlashWayOff then
+		elseif not FAplus and tns == "W5" and mods.FlashWayOff then
 			columns[col_idx]:playcommand("Flash", {tns=tns})
-		elseif tns == "W4" and mods.FlashDecent then
+		elseif (FAplus and tns == "W5" and mods.FlashDecent) or (not FAplus and tns == "W4" and mods.FlashDecent) then
 			columns[col_idx]:playcommand("Flash", {tns=tns})
-		elseif tns == "W3" and mods.FlashGreat then
+		elseif (FAplus and tns == "W4" and mods.FlashGreat) or (not FAplus and tns == "W3" and mods.FlashGreat) then
 			columns[col_idx]:playcommand("Flash", {tns=tns})
-		elseif tns == "W2" and mods.FlashExcellent then
+		elseif (FAplus and tns == "W3" and mods.FlashExcellent) or (not FAplus and tns == "W2" and mods.FlashExcellent) then
 			columns[col_idx]:playcommand("Flash", {tns=tns})
-		elseif tns == "W1" and mods.FlashFantastic then
+		elseif (FAplus and tns == "W2" and mods.FlashFantastic) or (tns == "W1" and mods.FlashFantastic) then
 			columns[col_idx]:playcommand("Flash", {tns=tns})
 		end
 	end
@@ -173,7 +177,7 @@ for ColumnIndex=1,NumColumns do
 			elseif params.tns == "W1" then
 				self:diffuse(0.13, 0.80, 0.91, 0.66)
 			end
-			
+
 			if params.tns == "Miss" or params.tns == "MissedHold" then
 				self:accelerate(0.165):diffuse(0,0,0,0)
 			else

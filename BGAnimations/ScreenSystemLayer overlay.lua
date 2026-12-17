@@ -403,31 +403,6 @@ local NewSessionRequestProcessor = function(res, gsInfo)
 		end
 	end
 
-	local events = data["activeEvents"]
-	local easter_eggs = PREFSMAN:GetPreference("EasterEggs")
-	local game = GAMESTATE:GetCurrentGame():GetName()
-	local style = ThemePrefs.Get("VisualStyle")
-	if events ~= nil and easter_eggs and (game == "dance" or game == "pump") then
-		local last_active_event = ThemePrefs.Get("LastActiveEvent")
-
-		for event in ivalues(events) do
-			if event["shortName"] == "SRPG10" then
-				-- If we're already on the SRPG10 theme, then set the last_active_event
-				-- if it's not already set to SRPG so that we don't bring up the prompt.
-				if last_active_event ~= "SRPG10" and style == "SRPG10" then
-					ThemePrefs.Set("LastActiveEvent", "SRPG10")
-					last_active_event = "SRPG10"
-				end
-			
-				if last_active_event ~= "SRPG10" then
-					local top_screen = SCREENMAN:GetTopScreen()
-					top_screen:SetNextScreenName("ScreenPromptToSetSrpgVisualStyle"):StartTransitioningScreen("SM_GoToNextScreen")
-					break
-				end
-			end
-		end
-	end
-
 	-- All services are enabled, display a green check.
 	if SL.GrooveStats.GetScores and SL.GrooveStats.Leaderboard and SL.GrooveStats.AutoSubmit then
 		if ThemePrefs.Get("EnableBoogieStats") then
