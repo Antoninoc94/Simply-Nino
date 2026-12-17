@@ -835,6 +835,14 @@ local af = Def.ActorFrame{
 				self:GetParent():stoptweening():visible(false)
 				return
 			end
+			-- Simply Nino: this actor exists for both sides even when only one player
+			-- is joined (so a late join can reveal it). The official file avoided
+			-- showing an unjoined side by bailing out when no service was usable;
+			-- since we no longer bail (local scores), check for a joined player here.
+			if not GAMESTATE:IsHumanPlayer(player) then
+				self:GetParent():stoptweening():visible(false)
+				return
+			end
 			local songTitle = currentSong:GetDisplayFullTitle()
 
 			-- ITL Online / Stamina RPG event packs get their leaderboards fetched (and,
