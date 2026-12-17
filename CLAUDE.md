@@ -20,25 +20,34 @@ All of the following was added by Nino on top of zarzob's ZMOD:
 ### ArrowCloud integration
 - `Modules/ArrowCloud.lua` — full module: score submission, device-login via QR code, offline retry queue
 - `Scripts/SL-Helpers-ArrowCloud.lua` — shared networking/helper logic for ArrowCloud across screens
-- ArrowCloud leaderboards integrated into Scorebox and the Leaderboard popup
-- ArrowCloud logo sizing fixed (source image was 1196x1196 vs 128x128 of others)
-- Fix: overlapping loading logos in Scorebox
-- Scorebox/Leaderboard popup keep Nino's own request logic but use the official Arrow Cloud look:
-  ITG white / EX `#21CCE8` / HardEX pink `#ff00cc` (`SL.JudgmentColors["FA+"]` 2/1/7), ITG/EX/H.EX
-  mode label in the Scorebox, Arrow Cloud blue (`#2a6099`) header + type badge in the popup
+- Select-music Scorebox (`ScreenSelectMusic overlay/PerPlayer/Scorebox.lua`) is the **official**
+  Arrow Cloud one (shows on first response, styles in arrival order, generation counter against
+  stale responses, ITL/RPG only in event packs when GS is hidden) with these Nino additions,
+  each marked "Simply Nino" in the file: Nino position/size (whole frame zoomed by `scale = 0.7`,
+  P1 solo at `cx-60`; `bigBox = false` disables the official enlargement when GS is hidden),
+  machine local high scores as the LAST rotation entry (`LOCAL_STYLE = 7`, `PopulateLocalScores`,
+  `GetRotation`; not fed into `SL[pn].Rival`), a local-only box when no online service is usable,
+  `stoptweening` on song change, `requestGeneration` bumped in `OffCommand` (stale Actor guard).
+  The gameplay Step Statistics Scorebox is the official one unchanged
+- Leaderboard popup (`Leaderboard.lua`) is the **official** one (= zmod: GrooveStats, or
+  BoogieStats in its place) minus AC's leftover `SM()` debug line and no-op `ArrowCloudRequest`
+  calls; Arrow Cloud boards are in the separate `ACLeaderboard.lua` (SortMenu "ArrowCloud").
+  `ArrowCloudRequest` (AC's old logging-only helper) is intentionally not defined: don't call it
 - Official Arrow Cloud theme 20261003 merged in (branch `import/arrowcloud-only`, remote `arrowcloud`
   = `Arrow-Cloud/theme`): ACLeaderboard (SortMenu), Hard EX score, result dialog, Content Browser,
   Golf Scoring. `SL.ArrowCloud.Enabled` reads `EnableArrowCloud` live so official code honors it
 - Official Arrow Cloud theme 20261026 merged in (branch `import/arrowcloud-20261026`, built on
   zmod `5.9.0-august`, so that commit holds only AC's delta): new `Modules/GolfScoring.lua` +
   `Modules/Golf/ParBadge.lua`, `findEvalCommon` fix in `Modules/ArrowCloud.lua`, GS score submit
-  delayed 0.5s so AC's request goes first, AC request from PaneDisplay, pending-request count in
-  the gameplay Scorebox, FolderStats also in Series sort. The AC download also carries *stale*
-  copies of zmod files (EventOverlay, ColumnCues, ColumnFlashOnMiss, PlayerOptions overlay,
-  TimingWindows row, ThemePrefs defaults, README, .gitignore, languages...): on each import keep
-  ours for those and take only AC-specific changes. Select-music Scorebox/Leaderboard stay Nino's.
-  AC dropped the golf scorecard on Evaluation (`PerPlayer/Upper/GolfScore.lua`); we keep it (the
-  `Golf.GetScoreForCurrentChart` API is unchanged)
+  delayed 0.5s so AC's request goes first, pending-request count in the gameplay Scorebox,
+  FolderStats also in Series sort. The AC download also carries *stale* copies of zmod files
+  (EventOverlay, ColumnCues, ColumnFlashOnMiss, PlayerOptions overlay, TimingWindows row,
+  ThemePrefs defaults, README, .gitignore, languages, PaneDisplay's `ArrowCloudRequest`...): on
+  each import keep ours for those and take only AC-specific changes
+- Golf Scoring is exactly the official standalone module (`Modules/GolfScoring.lua` +
+  `Modules/Golf/ParBadge.lua`, also downloadable alone from arrowcloud.dance, but that zip lacks
+  ParBadge.lua). The 20261003-era theme hooks (Evaluation scorecard `GolfScore.lua`, wheel par text,
+  `Scripts/SL-GolfHelpers.lua`) were removed, as the official theme did
 - ITGmania Content Browser (`Modules/ITGmania Content Browser*`, `Modules/ContentBrowserIcons/`)
   updated past the v0.9.1 bundled by Arrow Cloud to v0.17 from GRosewood/itgmania-content-browser
   (copy of `cmd/content-browser-installer/payload/Modules`, no local edits; version in its `VERSION`

@@ -1,126 +1,172 @@
--- No need to get GS scores for courses
+-- Abort for courses; ArrowCloud + GS only on song wheel
 if GAMESTATE:IsCourseMode() then return end
 
--- Don't display if Music Wheel GS integration isn't set to Scorebox.
+-- Respect existing preference for where to show a scorebox
 if ThemePrefs.Get("MusicWheelGS") ~= "Scorebox" then return end
 
 local player = ...
 local pn = ToEnumShortString(player)
 
--- Note: we intentionally don't bail out here when the player has no
--- GrooveStats API Key. The box still displays the machine's local high
--- scores in that case; only the GrooveStats network request itself is
--- skipped (see MakeRequestCommand below).
+-- Simply Nino: unlike the official Arrow Cloud theme we don't bail out when neither
+-- GrooveStats nor ArrowCloud is usable - the box then shows just the machine's local
+-- high scores (see PopulateLocalScores / LOCAL_STYLE below).
 
 local n = player==PLAYER_1 and "1" or "2"
 local IsNotWide = (GetScreenAspectRatio() < 16/9)
 local NoteFieldIsCentered = (GetNotefieldX(player) == _screen.cx)
-local NumEntries = 5
+-- GrooveStats shows 5 rows; ArrowCloud now returns 7. We render 7 rows total
+-- (GS will leave rows 6-7 blank) to keep the layout simple and consistent.
+local NumEntries = 7
 
--- Overall size multiplier for the whole box (rank/name/score text, crown,
--- outline, background) relative to the original 162x80 design.
--- Tweak this single number to make the box bigger/smaller.
+-- With GrooveStats leaderboards hidden, the box only ever shows ITL (5 rows) or
+-- Arrow Cloud (7 rows) content, never GrooveStats' own 5-row layout - so we can
+-- afford a slightly larger, less cramped box instead of keeping it sized for GS.
+local hideGrooveStats = ThemePrefs.Get("HideGrooveStats")
+
+-- Whether the currently selected chart belongs to an ITL Online / Stamina RPG event
+-- pack (matched by pack/group name substring) - set fresh in MakeRequestCommand on
+-- every chart change. RPG/ITL leaderboard data only comes back as part of the same
+-- GrooveStats leaderboards response as GS's own ITG/EX scores (there's no separate
+-- endpoint for it), so even with GrooveStats leaderboards hidden we still need to
+-- fetch that response for these packs specifically - see MakeRequestCommand and
+-- AppendStyle below.
+local isItlEventPack = false
+local isRpgEventPack = false
+
+-- Simply Nino: the official theme grows the box (taller, more padding) when GrooveStats
+-- leaderboards are hidden. We keep Simply Nino's fixed size and position instead: the
+-- box is always the standard 162x80 internally, and the whole ActorFrame is scaled by
+-- `scale` (see the positioning in the main ActorFrame below).
 local scale = 0.7
+local bigBox = false
+local border = bigBox and 8 or 5
+-- Row text x-offsets (below) are fixed distances from center, not proportional to
+-- width, so widening the box just adds slack on the right without moving the text -
+-- leave width alone and only grow height (more row spacing) and border (padding).
+local width = 162
+local height = bigBox and 94 or 80
+-- The box is positioned by its center, so growing height extends it both up and
+-- down equally - shift the anchor up by half the growth so the bottom edge stays
+-- lined up with the footer/PRESS START row instead of dropping into it.
+local yShift = -(height - 80) / 2
 
-local border = 5
-local width = 162 * scale
-local height = 80 * scale
-local row_height = height / NumEntries
+-- Style index of the machine's local high scores (Simply Nino addition): always the
+-- last entry of the rotation, after whatever online leaderboards have arrived.
+local LOCAL_STYLE = 7
+
+local function IsArrowCloudStyle(style)
+	return style >= 4 and style <= 6
+end
+
+-- Row display policy: GS/events/local show 5 rows; ArrowCloud shows 7 within same height
+local GS_ROWS = 5
+local AC_ROWS = 7
+local function RowsForStyle(style)
+	return IsArrowCloudStyle(style) and AC_ROWS or GS_ROWS
+end
+local function RowSpacingForStyle(style)
+	return height / RowsForStyle(style)
+end
+local function TextZoomForStyle(style)
+	if IsArrowCloudStyle(style) then
+		return bigBox and 0.80 or 0.75
+	end
+	return bigBox and 0.89 or 0.87
+end
+local function CrownZoomForStyle(style)
+	if IsArrowCloudStyle(style) then
+		return bigBox and 0.08 or 0.075
+	end
+	return bigBox and 0.092 or 0.09
+end
 
 local cur_style = 0
--- 10 rotating styles: GS ITG, GS EX, Boogie ITG, Boogie EX, RPG, ITL,
--- ArrowCloud ITG, ArrowCloud EX, ArrowCloud HardEX, Local.
--- GrooveStats, BoogieStats, and ArrowCloud are each queried as independent,
--- parallel requests (see OfficialRequester/BoogieRequester below, and the
--- direct NETWORK:HttpRequest for ArrowCloud in MakeRequestCommand) so all
--- of them can be shown together, gated individually by their own
--- API key/EnableXStats preference rather than one replacing another.
-local num_styles = 10
+-- We reserve style indices (0-based, matching all_data[style+1]):
+-- 0/1: GrooveStats ITG / EX (ordering dynamic)
+-- 2: RPG (event)
+-- 3: ITL (event)
+-- 4: ArrowCloud ITG
+-- 5: ArrowCloud EX
+-- 6: ArrowCloud HardEX
+-- 7: Machine's local high scores (Simply Nino)
+local num_styles = 8
+
+-- Styles in the order they actually became available, built incrementally as each
+-- service (AC, GS) responds - never overwritten - so the rotation always reflects
+-- genuine arrival order instead of racing whichever response processor happens to
+-- run last. AC is normally fast and GS is normally slow, so this is usually AC's
+-- styles first, with GS's (and event) styles appended once GS catches up.
+local styleOrder = {}
+local styleOrderSet = {}
 
 local GrooveStatsBlue = color("#007b85")
 local RpgYellow = color("1,0.972,0.792,1")
 local ItlPink = color("1,0.2,0.406,1")
 local BoogieStatsPurple = color("#8000ff")
--- Official Arrow Cloud theme colors: ITG white, EX blue/cyan, HardEX pink
--- (SL.JudgmentColors["FA+"] 2, 1 and 7 respectively).
-local ArrowCloudITG = SL.JudgmentColors["FA+"][2]
-local ArrowCloudEX = SL.JudgmentColors["FA+"][1]
-local ArrowCloudHardEX = SL.JudgmentColors["FA+"][7]
-local LocalScoreCAB = color("#003169")
 
--- The chart hash all_data is currently being loaded for (set when the
--- requests go out, not when they come back), or "nothing" after a song
--- change. Responses for any other hash are stale and get dropped, so a
--- late reply for the previous song can't repopulate/reshow the box.
 local currentHash = "nothing"
--- Tracks how many of the in-flight GrooveStats/BoogieStats/ArrowCloud
--- requests we're still waiting on, so we only refresh the display once
--- (via CheckScorebox) after ALL of them have responded.
-local pendingRequests = 0
--- Set once this screen is being left. ArrowCloud's request goes out as a
--- direct NETWORK:HttpRequest (not through RequestResponseActor, which
--- already guards against this), so its response can arrive after the
--- ScoreBox actor has been destroyed -- touching it at that point throws
--- "stale Actor referenced". GrooveStats/BoogieStats don't need this guard
--- since RequestResponseActor cancels their in-flight requests on OffCommand.
-local leaving_screen = false
-local MaybeCheckScorebox = function(master)
-	if leaving_screen then return end
-	pendingRequests = pendingRequests - 1
-	if pendingRequests <= 0 then
-		-- master == nil only catches a literal nil; a destroyed Actor is still
-		-- a non-nil (but now dangling) reference, and only throws "stale Actor
-		-- referenced" once actually touched -- so guard the touch itself.
-		if not pcall(function() master:queuecommand("CheckScorebox") end) then
-			leaving_screen = true
-		end
-	end
-end
 
 local style_color = {
-	[0] = GrooveStatsBlue,      -- GrooveStats ITG
-	[1] = GrooveStatsBlue,      -- GrooveStats EX
-	[2] = BoogieStatsPurple,    -- BoogieStats ITG
-	[3] = BoogieStatsPurple,    -- BoogieStats EX
-	[4] = RpgYellow,
-	[5] = ItlPink,
-	[6] = ArrowCloudITG,        -- ArrowCloud ITG
-	[7] = ArrowCloudEX,         -- ArrowCloud EX
-	[8] = ArrowCloudHardEX,     -- ArrowCloud HardEX
-	[9] = LocalScoreCAB,            -- Machine's local high scores
+	[0] = GrooveStatsBlue,  -- GS ITG/EX slot A
+	[1] = GrooveStatsBlue,  -- GS ITG/EX slot B
+	[2] = RpgYellow,
+	[3] = ItlPink,
+	[4] = SL.JudgmentColors["FA+"][2], -- AC ITG
+	[5] = SL.JudgmentColors["FA+"][1], -- AC EX
+	[6] = SL.JudgmentColors["FA+"][7], -- AC HardEX
+	[7] = color("#003169"),            -- Machine's local high scores (Simply Nino)
 }
 
 local self_color = color("#a1ff94")
 local rival_color = color("#c29cff")
 
 local loop_seconds = 5
-local transition_seconds = 1
+local transition_seconds = 0.5
+local anim_seconds = transition_seconds
+local pendingRequests = 0
+-- Set when the first GS/AC response (of possibly several in-flight for this
+-- chart) has been handled, so we can show the scorebox as soon as any one
+-- service has data instead of waiting for every enabled service to respond.
+local firstResponseHandled = false
+-- True while a GrooveStats request is in flight for the current chart. GS is
+-- typically much slower to respond than ArrowCloud, so the box will often be
+-- showing already (via AC) while this is still true - used to keep the
+-- GrooveStats logo's loading glow going instead of prematurely settling it.
+local gsPending = false
+-- Bumped every time MakeRequestCommand starts a new request cycle (new chart
+-- selected). Each in-flight request captures the value current at the moment it
+-- was fired; if that value no longer matches requestGeneration by the time the
+-- response arrives, the chart changed again in between and the response is
+-- discarded outright rather than corrupting shared state (all_data,
+-- pendingRequests, firstResponseHandled, gsPending) for whatever chart is
+-- actually selected now. Without this, fast scrolling could let a slow, stale
+-- GS/AC response land after a newer request cycle already started, which is the
+-- likely cause of the box occasionally failing to load in properly.
+local requestGeneration = 0
 
 local all_data = {}
 
 local ResetAllData = function()
 	all_data = {}
+	styleOrder = {}
+	styleOrderSet = {}
 	SL[pn].Rival = {}
 	SL[pn].Rival.Score = 0
 	SL[pn].Rival.ExScore = 0
 	SL[pn].Rival.WRScore = 0
 	SL[pn].Rival.WRExScore = 0
-	
+
 	for i=1,num_styles do
-		local data = {
-			["has_data"]=false,
-			["scores"]={}
-		}
-		local scores = data["scores"]
-		for i=1,NumEntries do
-			scores[#scores+1] = {
-				["rank"]="",
-				["name"]="",
-				["score"]="",
-				["isSelf"]=false,
-				["isRival"]=false,
-				["isFail"]=false,
-				["isEx"]=false,
+		local data = { has_data=false, scores={} }
+		for j=1,NumEntries do
+			data.scores[j] = {
+				rank="",
+				name="",
+				score="",
+				isSelf=false,
+				isRival=false,
+				isFail=false,
+				isEx=false,
 			}
 		end
 		all_data[i] = data
@@ -130,13 +176,26 @@ end
 -- Initialize the all_data object.
 ResetAllData()
 
--- Checks to see if any data is available.
-local HasData = function(idx)
-	return all_data[idx+1] and all_data[idx+1].has_data
+-- Appends a style to the rotation order the first time it gets data, preserving
+-- genuine arrival order (see styleOrder declaration above). With GrooveStats
+-- leaderboards hidden, GS's own ITG/EX (0/1) are always suppressed, but RPG (2) and
+-- ITL (3) still get shown specifically when the current chart is from that event's
+-- pack (isRpgEventPack/isItlEventPack, set in MakeRequestCommand) - those two are
+-- fetched via the same GS response regardless of the hide preference.
+local function AppendStyle(style_index)
+	if hideGrooveStats then
+		if style_index == 0 or style_index == 1 then return end
+		if style_index == 2 and not isRpgEventPack then return end
+		if style_index == 3 and not isItlEventPack then return end
+	end
+	if not styleOrderSet[style_index] then
+		styleOrderSet[style_index] = true
+		styleOrder[#styleOrder+1] = style_index
+	end
 end
 
 local SetScoreData = function(data_idx, score_idx, rank, name, score, isSelf, isRival, isFail, isEx)
-	if score_idx > 5 then return end
+	if score_idx > NumEntries then return end
 	all_data[data_idx].has_data = true
 
 	local score_data = all_data[data_idx]["scores"][score_idx]
@@ -147,9 +206,13 @@ local SetScoreData = function(data_idx, score_idx, rank, name, score, isSelf, is
 	score_data.isRival = isRival
 	score_data.isFail = isFail
 	score_data.isEx = isEx
-	
+
+	-- Local machine scores are display-only: they must not feed the Rival/WR targets
+	-- that gameplay reads, which come from the online leaderboards.
+	if data_idx == LOCAL_STYLE + 1 then return end
+
 	if not isFail and (isRival or isSelf) then
-		if data_idx == 5 then
+		if data_idx == 3 then
 			if tonumber(score) > SL[pn].Rival.ExScore then
 				SL[pn].Rival.ExScore = tonumber(score)
 			end
@@ -159,9 +222,9 @@ local SetScoreData = function(data_idx, score_idx, rank, name, score, isSelf, is
 			end
 		end
 	end
-
+	
 	if score_data.rank == 1 then
-		if data_idx == 5 then
+		if data_idx == 3 then
 			SL[pn].Rival.WRExScore = tonumber(score)
 		else
 			if tonumber(score) > SL[pn].Rival.WRScore then
@@ -171,79 +234,78 @@ local SetScoreData = function(data_idx, score_idx, rank, name, score, isSelf, is
 	end
 end
 
--- Populates data_idx 10 (the "Machine's Best" style) with the current
--- chart's local high scores from the machine profile. This doesn't require
--- any network access, so it works regardless of GrooveStats configuration.
+-- Simply Nino: fills the LOCAL_STYLE slot with the current chart's high scores from
+-- the machine profile (best per name, best first). Needs no network, so it works
+-- whatever the GrooveStats/ArrowCloud configuration. Always leaves at least a
+-- "No Scores" row, so the slot is never empty.
 local PopulateLocalScores = function()
-	-- Always leave data_idx 10 with at least a "No Scores" fallback, even if
-	-- one of the checks below bails out early or the profile lookup errors.
-	-- Otherwise, when there's no GrooveStats API Key, this is the ONLY
-	-- source of data for the scorebox, and if it never sets has_data,
-	-- LoopScoreboxCommand's "if not has_data then return end" guard would
-	-- leave the box permanently blank.
-	if not GAMESTATE:IsHumanPlayer(player) then
-		SetScoreData(10, 1, "", "No Scores", "", false, false, false, false)
-		return
-	end
+	local data_idx = LOCAL_STYLE + 1
+	SetScoreData(data_idx, 1, "", "No Scores", "", false, false, false, false)
 
-	local SongOrCourse = GAMESTATE:GetCurrentSong()
-	local StepsOrTrail = GAMESTATE:GetCurrentSteps(player)
-	if not SongOrCourse or not StepsOrTrail then
-		SetScoreData(10, 1, "", "No Scores", "", false, false, false, false)
-		return
-	end
+	if not GAMESTATE:IsHumanPlayer(player) then return end
+	local song = GAMESTATE:GetCurrentSong()
+	local steps = GAMESTATE:GetCurrentSteps(player)
+	if not song or not steps then return end
 
-	local ok, HighScores = pcall(function()
-		return PROFILEMAN:GetMachineProfile():GetHighScoreList(SongOrCourse, StepsOrTrail):GetHighScores()
+	local ok, highScores = pcall(function()
+		return PROFILEMAN:GetMachineProfile():GetHighScoreList(song, steps):GetHighScores()
 	end)
-	if not ok then HighScores = nil end
+	if not ok or not highScores then return end
 
 	local profileName = nil
 	if PROFILEMAN:IsPersistentProfile(player) then
 		profileName = PROFILEMAN:GetProfile(player):GetLastUsedHighScoreName()
 	end
 
-	SetScoreData(10, 1, "", "No Scores", "", false, false, false, false)
-
-	if HighScores then
-		-- Machine profiles can contain multiple entries for the same person
-		-- (one per play), so dedupe by name and keep only their best (the
-		-- list is already sorted best-first), matching the "added" pattern
-		-- used by the GrooveStats/BoogieStats/ArrowCloud processors above.
-		local added = {}
-		local numEntries = 0
-		for _, highscore in ipairs(HighScores) do
-			if numEntries >= NumEntries then break end
-			local name = highscore:GetName()
-			if not added[name] then
-				added[name] = true
-				numEntries = numEntries + 1
-				local isSelf = profileName ~= nil and name == profileName
-				local isFail = highscore:GetGrade() == "Grade_Failed"
-				SetScoreData(10, numEntries,
-					tostring(numEntries),
-					name,
-					string.format("%.2f", highscore:GetPercentDP() * 100),
-					isSelf,
-					false,
-					isFail,
-					false
-				)
-			end
+	local added = {}
+	local numEntries = 0
+	for _, highscore in ipairs(highScores) do
+		if numEntries >= GS_ROWS then break end
+		local name = highscore:GetName()
+		if not added[name] then
+			added[name] = true
+			numEntries = numEntries + 1
+			SetScoreData(data_idx, numEntries,
+				tostring(numEntries),
+				name,
+				string.format("%.2f", highscore:GetPercentDP() * 100),
+				profileName ~= nil and name == profileName,
+				false,
+				highscore:GetGrade() == "Grade_Failed",
+				false
+			)
 		end
-		numEntries = numEntries + 1
-		for i=math.max(2,numEntries),NumEntries,1 do
-			SetScoreData(10, i, "", "", "", false, false, false, false)
-		end
+	end
+	for i=math.max(2, numEntries+1), NumEntries do
+		SetScoreData(data_idx, i, "", "", "", false, false, false, false)
 	end
 end
 
--- Processes the response from the official GrooveStats server.
--- Populates data_idx 1 (ITG), 2 (EX), 5 (RPG event), 6 (ITL event).
-local OfficialLeaderboardRequestProcessor = function(res, master)
-	if master == nil then return end
+-- The rotation actually shown: online styles in arrival order (styleOrder), then the
+-- local scores last.
+local GetRotation = function()
+	local rotation = {}
+	for i, style in ipairs(styleOrder) do rotation[i] = style end
+	if all_data[LOCAL_STYLE + 1] and all_data[LOCAL_STYLE + 1].has_data then
+		rotation[#rotation+1] = LOCAL_STYLE
+	end
+	return rotation
+end
+
+local LeaderboardRequestProcessor = function(res, args)
+	local master = args and args.parent
+	-- Discard responses left over from a chart we've since navigated away from -
+	-- see requestGeneration's declaration above. This must be the very first
+	-- check, before any shared state gets touched.
+	if not args or args.generation ~= requestGeneration then return end
+	gsPending = false
+  if master == nil then
+		Trace("[Scorebox] master is nil, aborting")
+		return
+	end
 
 	if res.error or res.statusCode ~= 200 then
+		Trace("[Scorebox] GS FAILED statusCode="..tostring(res.statusCode).." error="..tostring(res.error))
 		local error = res.error and ToEnumShortString(res.error) or nil
 		local text = ""
 		if error == "Timeout" then
@@ -252,19 +314,62 @@ local OfficialLeaderboardRequestProcessor = function(res, master)
 			text = "Failed to Load 😞"
 		end
 		SetScoreData(1, 1, "", text, "", false, false, false, false)
-		MaybeCheckScorebox(master)
+		pendingRequests = pendingRequests - 1
+		if not firstResponseHandled and master ~= nil then
+			firstResponseHandled = true
+			master:queuecommand("CheckScorebox")
+		end
 		return
 	end
 
 	local playerStr = "player"..n
 	local data = JsonDecode(res.body)
 
+	-- BoogieStats integration
+	-- Find out whether this chart is ranked on GrooveStats. 
+	-- If it is unranked, alter groovestats logo and the box border color to the BoogieStats theme
+	local headers = res.headers
+	local boogie = false
+	local boogie_ex = false
+	if headers["bs-leaderboard-player-" .. n] == "BS" then
+		boogie = true
+	elseif headers["bs-leaderboard-player-" .. n] == "BS-EX" then
+		boogie_ex = true
+	end
+	-- The response can land after we've left ScreenSelectMusic (or after this player's
+	-- box has otherwise gone away), so guard every step of this chain rather than just
+	-- the first - a response arriving mid-transition shouldn't be able to crash us.
+	local overlay = SCREENMAN:GetTopScreen():GetChild("Overlay")
+	local scoreBox = overlay and overlay:GetChild("PerPlayer") and overlay:GetChild("PerPlayer"):GetChild("ScoreBox" .. pn)
+	if not scoreBox then return end
+	local gsBox = scoreBox:GetChild("GrooveStatsLogo")
+	local bsBox = scoreBox:GetChild("BoogieStatsLogo")
+	local bsExBox = scoreBox:GetChild("BoogieStatsEXLogo")
+	if not (gsBox and bsBox and bsExBox) then return end
+
+	gsBox:stopeffect()
+	if boogie then
+		style_color[0] = BoogieStatsPurple
+		style_color[1] = BoogieStatsPurple
+		bsBox:visible(true)
+		bsExBox:visible(false)
+		gsBox:visible(false)
+	else
+		style_color[0] = GrooveStatsBlue
+		bsBox:visible(false)
+		bsExBox:visible(false)
+		gsBox:visible(true)
+	end
+	
+
+	-- First check to see if the leaderboard even exists.
 	if data and data[playerStr] then
 		if SL[pn].Streams.Hash ~= data[playerStr]["chartHash"] then return end
-
+		currentHash = SL[pn].Streams.Hash
 		-- These will get overwritten if we have any entries in the leaderboard below.
 		SetScoreData(1, 1, "", "No Scores", "", false, false, false, false)
 		SetScoreData(2, 1, "", "No Scores", "", false, false, false, false)
+
 		all_data[1].has_data = false
 		all_data[2].has_data = false
 
@@ -272,67 +377,132 @@ local OfficialLeaderboardRequestProcessor = function(res, master)
 		local showEX = SL["P"..n].ActiveModifiers.SBExScore
 		local showEvents = SL["P"..n].ActiveModifiers.SBEvents
 
-		if showITG and data[playerStr]["gsLeaderboard"] then
-			local added = {}
-			local numEntries = 0
-			for entry in ivalues(data[playerStr]["gsLeaderboard"]) do
-				if not added[entry["name"]] then
-					added[entry["name"]] = true
+		local numEntries = 0
+		if SL["P"..n].ActiveModifiers.ShowExScore then
+			-- If the player is using EX scoring, then we want to display the EX leaderboard first.		
+			if showEX then
+				if data[playerStr]["exLeaderboard"] then
+					local added = {}
+					numEntries = 0
+					for entry in ivalues(data[playerStr]["exLeaderboard"]) do
+						if not added[entry["name"]] then
+							added[entry["name"]] = true
+							numEntries = numEntries + 1
+							SetScoreData(1, numEntries,
+											tostring(entry["rank"]),
+											entry["name"],
+											string.format("%.2f", entry["score"]/100),
+											entry["isSelf"],
+											entry["isRival"],
+											entry["isFail"],
+											true
+										)
+						end
+					end
 					numEntries = numEntries + 1
-					SetScoreData(1, numEntries,
-									tostring(entry["rank"]),
-									entry["name"],
-									string.format("%.2f", entry["score"]/100),
-									entry["isSelf"],
-									entry["isRival"],
-									entry["isFail"],
-									false
-								)
+					for i=math.max(2,numEntries),NumEntries,1 do
+						SetScoreData(1, i, "", "", "", "", "", "", true)
+					end
 				end
 			end
-			numEntries = numEntries + 1
-			for i=math.max(2,numEntries),NumEntries,1 do
-				SetScoreData(1, i, "", "", "", false, false, false, false)
-			end
-		end
+			if all_data[1].has_data then AppendStyle(0) end
 
-		if showEX and data[playerStr]["exLeaderboard"] then
-			local added = {}
-			local numEntries = 0
-			for entry in ivalues(data[playerStr]["exLeaderboard"]) do
-				if not added[entry["name"]] then
-					added[entry["name"]] = true
+			if showITG then
+				if data[playerStr]["gsLeaderboard"] then
+					numEntries = 0
+					local added = {}
+					for entry in ivalues(data[playerStr]["gsLeaderboard"]) do
+						if not added[entry["name"]] then
+							added[entry["name"]] = true
+							numEntries = numEntries + 1
+							SetScoreData(2, numEntries,
+											tostring(entry["rank"]),
+											entry["name"],
+											string.format("%.2f", entry["score"]/100),
+											entry["isSelf"],
+											entry["isRival"],
+											entry["isFail"],
+											boogie_ex
+										)
+						end
+					end
 					numEntries = numEntries + 1
-					SetScoreData(2, numEntries,
-									tostring(entry["rank"]),
-									entry["name"],
-									string.format("%.2f", entry["score"]/100),
-									entry["isSelf"],
-									entry["isRival"],
-									entry["isFail"],
-									true
-								)
+					for i=math.max(2,numEntries),NumEntries,1 do
+						SetScoreData(2, i, "", "", "", "", "", "", boogie_ex)
+					end
 				end
 			end
-			numEntries = numEntries + 1
-			for i=math.max(2,numEntries),NumEntries,1 do
-				SetScoreData(2, i, "", "", "", false, false, false, false)
+			if all_data[2].has_data then AppendStyle(1) end
+		else
+			-- Display the main GrooveStats leaderboard first if player is not using EX scoring.
+			if showITG then
+				if data[playerStr]["gsLeaderboard"] then
+					numEntries = 0
+					local added = {}
+					for entry in ivalues(data[playerStr]["gsLeaderboard"]) do
+						if not added[entry["name"]] then
+							added[entry["name"]] = true
+							numEntries = numEntries + 1
+							SetScoreData(1, numEntries,
+											tostring(entry["rank"]),
+											entry["name"],
+											string.format("%.2f", entry["score"]/100),
+											entry["isSelf"],
+											entry["isRival"],
+											entry["isFail"],
+											boogie_ex
+										)
+						end
+					end
+					numEntries = numEntries + 1
+					for i=math.max(2,numEntries),NumEntries,1 do
+						SetScoreData(1, i, "", "", "", "", "", "", boogie_ex)
+					end
+				end
 			end
+			if all_data[1].has_data then AppendStyle(0) end
+
+			if showEX then
+				if data[playerStr]["exLeaderboard"] then
+					numEntries = 0
+					local added = {}
+					for entry in ivalues(data[playerStr]["exLeaderboard"]) do
+						if not added[entry["name"]] then
+							added[entry["name"]] = true
+							numEntries = numEntries + 1
+							SetScoreData(2, numEntries,
+											tostring(entry["rank"]),
+											entry["name"],
+											string.format("%.2f", entry["score"]/100),
+											entry["isSelf"],
+											entry["isRival"],
+											entry["isFail"],
+											true
+										)
+						end
+					end
+					numEntries = numEntries + 1
+					for i=math.max(2,numEntries),NumEntries,1 do
+						SetScoreData(2, i, "", "", "", "", "", "", true)
+					end
+				end
+			end
+			if all_data[2].has_data then AppendStyle(1) end
 		end
 
+		-- Display event boxes first if they are applicable
 		if showEvents then
 			if data[playerStr]["rpg"] then
-				cur_style = 4
-				local added = {}
 				local numEntries = 0
-				SetScoreData(5, 1, "", "No Scores", "", false, false, false)
+				local added = {}
+				SetScoreData(3, 1, "", "No Scores", "", false, false, false)
 
 				if data[playerStr]["rpg"]["rpgLeaderboard"] then
 					for entry in ivalues(data[playerStr]["rpg"]["rpgLeaderboard"]) do
 						if not added[entry["name"]] then
 							added[entry["name"]] = true
 							numEntries = numEntries + 1
-							SetScoreData(5, numEntries,
+							SetScoreData(3, numEntries,
 											tostring(entry["rank"]),
 											entry["name"],
 											string.format("%.2f", entry["score"]/100),
@@ -345,16 +515,22 @@ local OfficialLeaderboardRequestProcessor = function(res, master)
 					end
 					numEntries = numEntries + 1
 					for i=numEntries,NumEntries,1 do
-						SetScoreData(5, i, "", "", "", false, false, false)
+						SetScoreData(3, i,
+										"",
+										"",
+										"",
+										false,
+										false,
+										false)
 					end
 				end
 			end
+			if all_data[3].has_data then AppendStyle(2) end
 
 			if data[playerStr]["itl"] then
-				cur_style = 5
-				local added = {}
 				local numEntries = 0
-				SetScoreData(6, 1, "", "No Scores", "", false, false, false)
+				local added = {}
+				SetScoreData(4, 1, "", "No Scores", "", false, false, false)
 
 				if data[playerStr]["itl"]["itlLeaderboard"] then
 					for entry in ivalues(data[playerStr]["itl"]["itlLeaderboard"]) do
@@ -365,7 +541,7 @@ local OfficialLeaderboardRequestProcessor = function(res, master)
 								SL["P"..n].itlScore = entry["score"]
 							end
 							numEntries = numEntries + 1
-							SetScoreData(6, numEntries,
+							SetScoreData(4, numEntries,
 											tostring(entry["rank"]),
 											entry["name"],
 											string.format("%.2f", entry["score"]/100),
@@ -378,171 +554,149 @@ local OfficialLeaderboardRequestProcessor = function(res, master)
 					end
 					numEntries = numEntries + 1
 					for i=numEntries,NumEntries,1 do
-						SetScoreData(6, i, "", "", "", false, false, false)
+						SetScoreData(4, i,
+										"",
+										"",
+										"",
+										false,
+										false,
+										false)
 					end
 				end
 			end
+			if all_data[4].has_data then AppendStyle(3) end
 		end
+ 	end
+	pendingRequests = pendingRequests - 1
+	if not firstResponseHandled and master ~= nil then
+		firstResponseHandled = true
+		master:queuecommand("CheckScorebox")
 	end
-
-	MaybeCheckScorebox(master)
 end
 
--- Processes the response from the BoogieStats proxy server.
--- Populates data_idx 3 (ITG) and 4 (EX). Sent as a completely separate
--- request from the official GrooveStats one (see BoogieRequester below),
--- so both can be shown side by side in the rotation.
-local BoogieLeaderboardRequestProcessor = function(res, master)
-	if master == nil then return end
+-- ArrowCloud integration --------------------------------------------------
 
-	if res.error or res.statusCode ~= 200 then
-		local error = res.error and ToEnumShortString(res.error) or nil
-		local text = ""
-		if error == "Timeout" then
-			text = "Timed Out"
-		elseif error or (res.statusCode ~= nil and res.statusCode ~= 200) then
-			text = "Failed to Load 😞"
-		end
-		SetScoreData(3, 1, "", text, "", false, false, false, false)
-		MaybeCheckScorebox(master)
-		return
-	end
+-- Maps ArrowCloud leaderboard types to style indices (5..7 into all_data, 1-based).
+local AcIndexMap = { ITG = 5, EX = 6, HardEX = 7 }
 
-	local playerStr = "player"..n
-	local data = JsonDecode(res.body)
-
-	if data and data[playerStr] then
-		if SL[pn].Streams.Hash ~= data[playerStr]["chartHash"] then return end
-
-		SetScoreData(3, 1, "", "No Scores", "", false, false, false, false)
-		SetScoreData(4, 1, "", "No Scores", "", false, false, false, false)
-		all_data[3].has_data = false
-		all_data[4].has_data = false
-
-		local showITG = SL["P"..n].ActiveModifiers.SBITGScore
-		local showEX = SL["P"..n].ActiveModifiers.SBExScore
-
-		if showITG and data[playerStr]["gsLeaderboard"] then
-			local added = {}
-			local numEntries = 0
-			for entry in ivalues(data[playerStr]["gsLeaderboard"]) do
-				if not added[entry["name"]] then
-					added[entry["name"]] = true
-					numEntries = numEntries + 1
-					SetScoreData(3, numEntries,
-									tostring(entry["rank"]),
-									entry["name"],
-									string.format("%.2f", entry["score"]/100),
-									entry["isSelf"],
-									entry["isRival"],
-									entry["isFail"],
-									false
-								)
-				end
+-- Puts the same placeholder text/style into all 3 AC slots and appends them to the
+-- rotation - used both for actual failures (HTTP error, timeout, bad/missing body)
+-- and for a well-formed response with no data yet. We used to just return on these
+-- cases and leave the box with nothing to show at all - since AC is the primary/
+-- expected-fast source, a chart with no usable response would go from spinner to
+-- completely empty with no explanation (looked like "the leaderboard never even
+-- tries to load"). GrooveStats already shows a "No Scores" pane in the equivalent
+-- case; do the same here instead of silence.
+local function ShowArrowCloudFailure(text)
+	for _, style_index in pairs(AcIndexMap) do
+		if all_data[style_index] then
+			local isExType = style_index ~= 5
+			SetScoreData(style_index, 1, "", text, "", false, false, false, isExType)
+			for i=2, NumEntries do
+				SetScoreData(style_index, i, "", "", "", false, false, false, isExType)
 			end
-			numEntries = numEntries + 1
-			for i=math.max(2,numEntries),NumEntries,1 do
-				SetScoreData(3, i, "", "", "", false, false, false, false)
-			end
-		end
-
-		if showEX and data[playerStr]["exLeaderboard"] then
-			local added = {}
-			local numEntries = 0
-			for entry in ivalues(data[playerStr]["exLeaderboard"]) do
-				if not added[entry["name"]] then
-					added[entry["name"]] = true
-					numEntries = numEntries + 1
-					SetScoreData(4, numEntries,
-									tostring(entry["rank"]),
-									entry["name"],
-									string.format("%.2f", entry["score"]/100),
-									entry["isSelf"],
-									entry["isRival"],
-									entry["isFail"],
-									true
-								)
-				end
-			end
-			numEntries = numEntries + 1
-			for i=math.max(2,numEntries),NumEntries,1 do
-				SetScoreData(4, i, "", "", "", false, false, false, false)
-			end
+			AppendStyle(style_index - 1)
 		end
 	end
-
-	MaybeCheckScorebox(master)
 end
 
--- Processes the response from ArrowCloud's leaderboard endpoint
--- (GET /v1/chart/{hash}/leaderboards). Populates data_idx 7 (ITG),
--- 8 (EX), 9 (HardEX). Sent as its own direct NETWORK:HttpRequest (see
--- MakeRequestCommand) since ArrowCloud isn't a GrooveStats-compatible
--- endpoint and doesn't go through RequestResponseActor.
-local ArrowCloudRequestProcessor = function(res, master)
-	if master == nil then return end
+-- `context` is a short "song=... hash=..." string (built by the caller, which has
+-- the song title/hash in scope) so log lines can actually be correlated to a
+-- specific chart - the earlier version of this logging only showed statusCode/error
+-- with no way to tell which song a given line was for.
+local ArrowCloudRequestProcessor = function(res, context)
+	if not res then return end
+	local ctx = context or "?"
 
-	if not res or res.statusCode ~= 200 or not res.body then
-		SetScoreData(7, 1, "", "Failed to Load 😞", "", false, false, false, false)
-		MaybeCheckScorebox(master)
+	if res.error then
+		local error = ToEnumShortString(res.error)
+		Trace("[Scorebox][AC] "..ctx.." FAILED network error="..tostring(error))
+		ShowArrowCloudFailure(error == "Timeout" and "Timed Out" or "Failed to Load 😞")
 		return
 	end
-
+	if res.statusCode ~= 200 then
+		Trace("[Scorebox][AC] "..ctx.." FAILED statusCode="..tostring(res.statusCode))
+		ShowArrowCloudFailure("Failed to Load 😞")
+		return
+	end
+	if not res.body or #res.body == 0 then
+		Trace("[Scorebox][AC] "..ctx.." FAILED empty body")
+		ShowArrowCloudFailure("Failed to Load 😞")
+		return
+	end
 	local ok, parsed = pcall(JsonDecode, res.body)
-	if not ok or type(parsed) ~= "table" or type(parsed.leaderboards) ~= "table" then
-		SetScoreData(7, 1, "", "Failed to Load 😞", "", false, false, false, false)
-		MaybeCheckScorebox(master)
+	if not ok then
+		Trace("[Scorebox][AC] "..ctx.." FAILED JSON decode error: "..tostring(parsed))
+		ShowArrowCloudFailure("Failed to Load 😞")
+		return
+	end
+	if type(parsed) ~= "table" or type(parsed.leaderboards) ~= "table" then
+		Trace("[Scorebox][AC] "..ctx.." FAILED unexpected body shape, first 200 chars: "..tostring(res.body):sub(1,200))
+		ShowArrowCloudFailure("Failed to Load 😞")
 		return
 	end
 
-	-- Map ArrowCloud's leaderboard "type" to our data_idx slots.
-	local index_map = { ITG = 7, EX = 8, HardEX = 9 }
+	-- We append to the rotation order in the same sequence parsed.leaderboards lists
+	-- them, so the pane reflects the order ArrowCloud itself chose to return them in.
+	local boardsSeen = 0
 	for _, board in ipairs(parsed.leaderboards) do
-		local data_idx = index_map[board.type]
-		if data_idx then
+		local style_index = AcIndexMap[board.type]
+		if style_index and all_data[style_index] then
+			boardsSeen = boardsSeen + 1
 			local isExType = (board.type == "EX" or board.type == "HardEX")
 			local slot = 1
+			local any = false
 			if type(board.scores) == "table" then
 				for _, entry in ipairs(board.scores) do
 					if slot > NumEntries then break end
-					SetScoreData(data_idx, slot,
-						tostring(entry.rank or ""),
-						tostring(entry.alias or "--"),
-						tostring(entry.score or ""),
-						not not entry.isSelf,
-						not not entry.isRival,
-						false,
-						isExType
-					)
+					any = true
+					local rank = tostring(entry.rank or "")
+					local name = tostring(entry.alias or "--")
+					local score = tostring(entry.score or "")
+					local isSelf = not not entry.isSelf
+					local isRival = not not entry.isRival
+					-- ArrowCloud scores are already formatted server-side; pass through.
+					SetScoreData(style_index, slot, rank, name, score, isSelf, isRival, false, isExType)
 					slot = slot + 1
 				end
 			end
-			if slot == 1 then
-				SetScoreData(data_idx, 1, "", "No Scores", "", false, false, false, isExType)
+			if not any then
+				-- Present but empty leaderboard -> show No Scores
+				SetScoreData(style_index, 1, "", "No Scores", "", false, false, false, isExType)
 				slot = 2
 			end
 			for i=slot, NumEntries do
-				SetScoreData(data_idx, i, "", "", "", false, false, false, isExType)
+				SetScoreData(style_index, i, "", "", "", false, false, false, isExType)
 			end
+			AppendStyle(style_index - 1)
 		end
 	end
 
-	MaybeCheckScorebox(master)
+	if boardsSeen == 0 then
+		-- A well-formed 200 response with no matching boards at all (as opposed to
+		-- a board that's present but has zero scores, handled above) - a chart
+		-- ArrowCloud genuinely has no data for yet. GrooveStats shows a pane with
+		-- "No Scores" rather than nothing in the equivalent case, so do the same
+		-- here instead of leaving the box blank with no explanation.
+		ShowArrowCloudFailure("No Scores Yet")
+	end
 end
 
 local af = Def.ActorFrame{
 	Name="ScoreBox"..pn,
+	-- Simply Nino position/size (not the official theme's): one player P1 at
+	-- cx-60, otherwise the versus slots, all scaled by `scale`.
 	InitCommand=function(self)
 		if pn == "P1" and #GAMESTATE:GetHumanPlayers() == 1 then
-			self:x(_screen.cx - 60):y(_screen.cy + 178)
+			self:zoom(scale):x(_screen.cx - 60):y(_screen.cy + 178 + yShift)
 		else
 			if pn == "P1" then
-				self:zoom(0.95):x(_screen.cx - 65):y(_screen.cy + 178)
+				self:zoom(0.95 * scale):x(_screen.cx - 65):y(_screen.cy + 178 + yShift)
 				if IsNotWide then
 					self:x(_screen.cx - 48)
 				end
 			else
-				self:zoom(0.95):x(_screen.cx + 371):y(_screen.cy + 178)
+				self:zoom(0.95 * scale):x(_screen.cx + 371):y(_screen.cy + 178 + yShift)
 				if IsNotWide then
 					self:x(_screen.cx + 279)
 				end
@@ -551,15 +705,21 @@ local af = Def.ActorFrame{
 		self.isFirst = true
 	end,
 	ResetCommand=function(self) self:stoptweening() end,
-	OffCommand=function(self) self:stoptweening(); leaving_screen = true end,
+	OffCommand=function(self)
+		self:stoptweening()
+		-- Invalidate every request still in flight: an ArrowCloud response landing
+		-- after this screen is gone would otherwise queue commands on a destroyed
+		-- actor ("stale Actor referenced").
+		requestGeneration = requestGeneration + 1
+	end,
 	PlayerJoinedMessageCommand=function(self, params)
 		if pn == "P1" then
-			self:zoom(0.95):x(_screen.cx - 65):y(_screen.cy + 178)
+			self:zoom(0.95 * scale):x(_screen.cx - 65):y(_screen.cy + 178 + yShift)
 			if IsNotWide then
 				self:x(_screen.cx - 48)
 			end
 		else
-			self:zoom(0.95):x(_screen.cx + 371):y(_screen.cy + 178)
+			self:zoom(0.95 * scale):x(_screen.cx + 371):y(_screen.cy + 178 + yShift)
 			if IsNotWide then
 				self:x(_screen.cx + 279)
 			end
@@ -570,9 +730,9 @@ local af = Def.ActorFrame{
 			self:visible(false)
 		end
 		if pn == "P1" then
-			self:x(_screen.cx - 60):y(_screen.cy + 178):zoom(1)
+			self:zoom(scale):x(_screen.cx - 60):y(_screen.cy + 178 + yShift)
 		else
-			self:zoom(0.95):x(_screen.cx + 371):y(_screen.cy + 178)
+			self:zoom(0.95 * scale):x(_screen.cx + 371):y(_screen.cy + 178 + yShift)
 			if IsNotWide then
 				self:x(_screen.cx + 279)
 			end
@@ -583,11 +743,6 @@ local af = Def.ActorFrame{
 		-- queued LoopScorebox and re-queue it, reshowing the previous song's data.
 		self:stoptweening():visible(false)
 		self.isFirst = true
-		-- Drop the previous song's data (including its local scores) and
-		-- invalidate any of its requests still in flight.
-		currentHash = "nothing"
-		pendingRequests = 0
-		ResetAllData()
 	end,
 	CheckScoreboxCommand=function(self)
 		if GAMESTATE:GetCurrentSong() and GAMESTATE:GetCurrentSteps(player) then
@@ -597,71 +752,51 @@ local af = Def.ActorFrame{
 	LoopScoreboxCommand=function(self)
 		self:visible(true)
 
-		local has_data = false
-		if #all_data == 0 then return end
-		for i=1,num_styles do
-			if all_data[i].has_data then
-				has_data = true
-				break
-			end
-		end
-		if not has_data then return end
+		-- Online styles in arrival order, then the local scores (Simply Nino).
+		local rotation = GetRotation()
+		if #rotation == 0 then return end
 
 		self:finishtweening()
 
-		self:GetChild("Name1"):visible(true)
-		self:GetChild("Name2"):visible(true)
-		self:GetChild("Name3"):visible(true)
-		self:GetChild("Name4"):visible(true)
-		self:GetChild("Name5"):visible(true)
-		self:GetChild("Score1"):visible(true)
-		self:GetChild("Score2"):visible(true)
-		self:GetChild("Score3"):visible(true)
-		self:GetChild("Score4"):visible(true)
-		self:GetChild("Score5"):visible(true)
-		self:GetChild("Rank1"):visible(true)
-		self:GetChild("Rank2"):visible(true)
-		self:GetChild("Rank3"):visible(true)
-		self:GetChild("Rank4"):visible(true)
-		self:GetChild("Rank5"):visible(true)
-		self:GetChild("GrooveStatsLogo"):stopeffect():visible(true)
-		self:GetChild("BoogieStatsLogo"):stopeffect():visible(true)
-		self:GetChild("BoogieStatsEXLogo"):stopeffect():visible(true)
-		self:GetChild("ArrowCloudLogo"):stopeffect():visible(true)
-		self:GetChild("SRPGLogo"):visible(true)
-		self:GetChild("ITLLogo"):visible(true)
-		self:GetChild("Outline"):visible(true)
-		self:GetChild("Background"):linear(transition_seconds/2):diffusealpha(1):visible(true)
+		-- On first display, use zero animation time so content appears instantly.
+		anim_seconds = self.isFirst and 0 or transition_seconds
 
+		-- Walk styleOrder in the order styles actually became available (see its
+		-- declaration above), rather than a fixed 0..6 sweep. This is what makes the
+		-- first-shown style consistently "whichever responded first" (normally AC)
+		-- instead of racing whichever response processor happened to run last.
 		if self.isFirst then
 			self.isFirst = false
-			-- On the very first pass, show cur_style itself if it already
-			-- has data, instead of always skipping ahead to the next one.
-			if not HasData(cur_style) then
-				local start = cur_style
-				repeat
-					cur_style = (cur_style + 1) % num_styles
-				until cur_style == start or HasData(cur_style)
-			end
+			self.orderPos = 1
 		else
-			local start = cur_style
-			repeat
-				cur_style = (cur_style + 1) % num_styles
-			until cur_style == start or HasData(cur_style)
+			self.orderPos = ((self.orderPos or 0) % #rotation) + 1
 		end
+		cur_style = rotation[self.orderPos]
 
-		-- Loop only if there's more than one style with data to cycle through.
-		local styleCount = 0
-		for i=0, num_styles-1 do
-			if HasData(i) then styleCount = styleCount + 1 end
+		for i=1,NumEntries do
+			local show = (i <= RowsForStyle(cur_style))
+			self:GetChild("Name"..i):visible(show)
+			self:GetChild("Score"..i):visible(show)
+			self:GetChild("Rank"..i):visible(show)
 		end
-		if styleCount > 1 then
+		self:GetChild("BoogieStatsLogo"):stopeffect()
+		self:GetChild("BoogieStatsEXLogo"):stopeffect()
+		self:GetChild("SRPGLogo"):visible(true)
+		self:GetChild("ITLLogo"):visible(true)
+    self:GetChild("ACLogo"):visible(true)
+    self:GetChild("ACModeLabel"):visible(true)
+		self:GetChild("Outline"):visible(true)
+		self:GetChild("Background"):linear(anim_seconds/2):diffusealpha(1):visible(true)
+
+		-- Keep rotating if there's more than one style to show, or if another
+		-- service (typically GS) might still append more styles once it responds -
+		-- that way this loop picks up newly-available styles on its own next tick
+		-- rather than needing an external re-trigger.
+		if #rotation > 1 or pendingRequests > 0 then
 			self:sleep(loop_seconds):queuecommand("LoopScorebox")
 		end
 	end,
 
-	-- Coordinator: tracks chart parsing, clears/prepares the UI, and kicks
-	-- off both network requesters below (or falls back to local-only).
 	RequestResponseActor(0, 0)..{
 		OnCommand=function(self)
 			self:queuecommand("MakeRequest")
@@ -689,170 +824,239 @@ local af = Def.ActorFrame{
 			end
 		end,
 		MakeRequestCommand=function(self)
-			-- If this player isn't actually joined, leave their scorebox
-			-- untouched (never made visible). Without this, the unjoined
-			-- player's box would still get shown (to display local scores)
-			-- but its animation loop never starts (no song/steps for a
-			-- player who isn't playing), leaving it stuck at its default
-			-- fully-opaque state -- which, since both players' boxes share
-			-- the same screen position in solo play, ends up covering the
-			-- joined player's real scorebox.
-			if not GAMESTATE:IsHumanPlayer(player) then return end
+			-- Section/group headers in the wheel (e.g. hovering a series name when
+			-- sorted by series) have no current song - GAMESTATE:GetCurrentSteps can
+			-- still report stale data from whatever song was last actually selected,
+			-- which would otherwise cause this to spuriously re-fire and flash the
+			-- loading indicator while just browsing folder headers. Bail out entirely
+			-- unless a real song is currently selected.
+			local currentSong = GAMESTATE:GetCurrentSong()
+			if not currentSong then
+				self:GetParent():stoptweening():visible(false)
+				return
+			end
+			local songTitle = currentSong:GetDisplayFullTitle()
 
-			local canSendGS = IsServiceAllowed(SL.GrooveStats.GetScores) and SL[pn].ApiKey ~= "" and SL[pn].Streams.Hash ~= ""
-			local canSendAC = ThemePrefs.Get("EnableArrowCloud") and SL[pn].ArrowCloudApiKey ~= "" and SL[pn].Streams.Hash ~= ""
+			-- ITL Online / Stamina RPG event packs get their leaderboards fetched (and,
+			-- with GrooveStats leaderboards hidden, exclusively rendered) even when the
+			-- player has GS leaderboards hidden - see isItlEventPack/isRpgEventPack's
+			-- declaration above.
+			local groupNameLower = string.lower(currentSong:GetGroupName() or "")
+			isItlEventPack = string.find(groupNameLower, "itl online", 1, true) ~= nil
+			isRpgEventPack = string.find(groupNameLower, "stamina rpg", 1, true) ~= nil
+			local isEventPack = isItlEventPack or isRpgEventPack
 
-			-- We technically will send requests in ultrawide versus mode since
+			local sendRequest = false
+			local headers = {}
+			-- GrooveStats remains at 5 results regardless of AC's 7
+			local query = {
+				maxLeaderboardResults=GS_ROWS,
+			}
+
+			-- Don't even ask GrooveStats for leaderboards when the player has it
+			-- hidden - previously we still fired the request (and kept the loading
+			-- spinner going for it) even though its results would never be shown. The
+			-- one exception is ITL/RPG event packs: their leaderboard data only comes
+			-- back as part of this same GS response (no separate endpoint), so we still
+			-- need to fetch it for those regardless of the hide preference - AppendStyle
+			-- is what actually keeps GS's own ITG/EX scores out of the rotation in that
+			-- case.
+			if (not hideGrooveStats or isEventPack) and SL[pn].ApiKey ~= "" and SL[pn].Streams.Hash ~= "" then
+				query["chartHashP"..n] = SL[pn].Streams.Hash
+				headers["x-api-key-player-"..n] = SL[pn].ApiKey
+				sendRequest = true
+			end
+
+			-- We technically will send two requests in ultrawide versus mode since
 			-- both players will have their own individual scoreboxes.
 			-- Should be fine though.
-			if canSendGS or canSendAC then
+			-- Break ArrowCloud readiness into explicit booleans so the final value is never nil.
+			local acEnabled = (SL.ArrowCloud and SL.ArrowCloud.Enabled) or false
+			local acKey = (SL[pn] and SL[pn].ArrowCloudApiKey and #SL[pn].ArrowCloudApiKey > 0) or false
+			local acHash = (SL[pn] and SL[pn].Streams and SL[pn].Streams.Hash and #SL[pn].Streams.Hash > 0) or false
+			-- ComputeChartHash (SL-ChartParser.lua) always updates Streams.Filename once
+			-- it has actually run for the current chart, even when it couldn't produce a
+			-- hash (some charts fail to parse - GetSimfileString/GetSimfileChartString
+			-- returning nil - and it silently leaves Hash as ""). If Filename matches the
+			-- currently selected steps, hashing was genuinely attempted and failed, as
+			-- opposed to just not having settled yet after the wheel-scroll debounce.
+			local currentSteps = GAMESTATE:GetCurrentSteps(player)
+			local hashFailed = (not acHash) and currentSteps and SL[pn].Streams.Filename == currentSteps:GetFilename()
+			local willDoArrowCloud = acEnabled and acKey and (acHash or hashFailed)
+			if sendRequest or willDoArrowCloud then
 				if self.IsParsing[1] or self.IsParsing[2] then return end
-				if currentHash == SL[pn].Streams.Hash then
-					-- Already loaded (or loading) this chart; if requests are
-					-- still pending, the last response will show the box.
-					if pendingRequests <= 0 then
-						self:GetParent():visible(true)
-						self:GetParent():queuecommand("CheckScorebox")
-					end
+				if currentHash == SL[pn].Streams.Hash and not willDoArrowCloud then
+					self:GetParent():visible(true)
+					self:GetParent():queuecommand("CheckScorebox")
 					return
 				end
-				local requestHash = SL[pn].Streams.Hash
-				currentHash = requestHash
-				-- Ignore responses for a chart that is no longer selected.
-				local IfCurrent = function(processor)
-					return function(res, master)
-						if requestHash ~= currentHash then return end
-						processor(res, master)
+
+				-- pendingRequests just tracks how many services are still in flight (for
+				-- debugging/bookkeeping); the scorebox itself is shown as soon as the
+				-- first response (GS or AC, whichever answers first) has data - see
+				-- firstResponseHandled below.
+				pendingRequests = 0
+				gsPending = sendRequest
+				firstResponseHandled = false
+				requestGeneration = requestGeneration + 1
+				local myGeneration = requestGeneration
+				if willDoArrowCloud then pendingRequests = pendingRequests + 1 end
+				if sendRequest then pendingRequests = pendingRequests + 1 end
+
+				-- ArrowCloud direct request (independent of GS). We perform a separate HTTP call.
+						if willDoArrowCloud then
+					local ach = SL[pn].Streams.Hash
+					local acContext = "song=\""..tostring(songTitle).."\" hash="..tostring(ach)
+
+					if hashFailed then
+						-- This chart's hash could never be computed (see hashFailed's
+						-- declaration above) - there's no hash to request a leaderboard
+						-- with. Showing the explanation has to be deferred (like the
+						-- watchdog below) rather than done inline here: ResetAllData()
+						-- runs unconditionally right after this block and would
+						-- immediately wipe out anything set synchronously.
+						Trace("[Scorebox][AC] "..acContext.." SKIPPED - chart hash could not be computed")
+						self.hashFailedGeneration = myGeneration
+						self.hashFailedContext = acContext
+						self:queuecommand("ArrowCloudHashFailed")
+					else
+						local acHeaders = {}
+						acHeaders["Authorization"] = "Bearer " .. SL[pn].ArrowCloudApiKey
+						-- ArrowCloud HTTP request
+						NETWORK:HttpRequest{
+							url = SL.ArrowCloud.BaseURL .. "/v1/chart/" .. ach .. "/leaderboards",
+							method = "GET",
+							headers = acHeaders,
+							connectTimeout = SL.ArrowCloud.RequestTimeout,
+							transferTimeout = SL.ArrowCloud.RequestTimeout,
+							onResponse = function(acres)
+								-- Discard if we've since moved on to a different chart - see
+								-- requestGeneration's declaration above.
+								if myGeneration ~= requestGeneration then
+									Trace("[Scorebox][AC] "..acContext.." response arrived but generation is stale, discarding")
+									return
+								end
+								ArrowCloudRequestProcessor(acres, acContext)
+								pendingRequests = pendingRequests - 1
+								if not firstResponseHandled then
+									firstResponseHandled = true
+									self:GetParent():queuecommand("CheckScorebox")
+								end
+							end
+						}
+						-- Safety net: if the engine's connect/transferTimeout doesn't
+						-- actually fire onResponse (observed as the box getting stuck on
+						-- the loading spinner indefinitely for specific charts, likely
+						-- related to the engine only dispatching one HTTP request at a
+						-- time under rapid navigation), give up after a bit longer than
+						-- the request's own timeout instead of spinning forever.
+						self.acWatchdogGeneration = myGeneration
+						self.acWatchdogContext = acContext
+						self:sleep((SL.ArrowCloud.RequestTimeout or 5) + 3):queuecommand("ArrowCloudWatchdog")
 					end
 				end
-
+				
 				RemoveStaleCachedRequests()
 				ResetAllData()
-
+				
 				self:GetParent():visible(true)
-				self:GetParent():GetChild("Name1"):settext(""):visible(false)
-				self:GetParent():GetChild("Name2"):settext(""):visible(false)
-				self:GetParent():GetChild("Name3"):settext(""):visible(false)
-				self:GetParent():GetChild("Name4"):settext(""):visible(false)
-				self:GetParent():GetChild("Name5"):settext(""):visible(false)
-				self:GetParent():GetChild("Score1"):settext(""):visible(false)
-				self:GetParent():GetChild("Score2"):settext(""):visible(false)
-				self:GetParent():GetChild("Score3"):settext(""):visible(false)
-				self:GetParent():GetChild("Score4"):settext(""):visible(false)
-				self:GetParent():GetChild("Score5"):settext(""):visible(false)
-				self:GetParent():GetChild("Rank1"):diffusealpha(0):visible(false)
-				self:GetParent():GetChild("Rank2"):settext(""):visible(false)
-				self:GetParent():GetChild("Rank3"):settext(""):visible(false)
-				self:GetParent():GetChild("Rank4"):settext(""):visible(false)
-				self:GetParent():GetChild("Rank5"):settext(""):visible(false)
-				-- Only show ONE glowing "loading" logo at a time -- if both
-				-- GrooveStats and ArrowCloud are being fetched, GrooveStats
-				-- takes priority as the loading indicator so the two logos
-				-- don't end up overlapping each other in the same spot.
-				local acLoadingIndicator = canSendAC and not canSendGS
-				self:GetParent():GetChild("GrooveStatsLogo"):visible(canSendGS):diffusealpha(canSendGS and 0.5 or 0):glowshift({color("#C8FFFF"), color("#6BF0FF")})
+				for i=1,NumEntries do
+					local parent = self:GetParent()
+					parent:GetChild("Name"..i):settext(""):visible(false)
+					parent:GetChild("Score"..i):settext(""):visible(false)
+					local rankChild = parent:GetChild("Rank"..i)
+					if rankChild then
+						if i == 1 then
+							-- Crown sprite: no settext
+							rankChild:diffusealpha(0):visible(false)
+						else
+							rankChild:settext(""):visible(false)
+						end
+					end
+				end
+				-- The loading indicator - both the initial "nothing has responded yet"
+				-- state and "GS specifically is still catching up" once AC data is
+				-- already showing (see gsPending in the master LoopScoreboxCommand) -
+				-- is the generic spinner, not the GrooveStats logo. GrooveStatsLogo
+				-- itself is only shown later, as the watermark for actual GS data in
+				-- the rotation (its own LoopScoreboxCommand).
+				self:GetParent():GetChild("LoadingSpinner"):visible(true)
+				self:GetParent():GetChild("GrooveStatsLogo"):visible(false)
 				self:GetParent():GetChild("BoogieStatsLogo"):visible(false)
 				self:GetParent():GetChild("BoogieStatsEXLogo"):visible(false)
-				self:GetParent():GetChild("ArrowCloudLogo"):visible(acLoadingIndicator):diffusealpha(acLoadingIndicator and 0.5 or 0):glowshift({color("#C8FFFF"), color("#6BF0FF")})
-				self:GetParent():GetChild("ArrowCloudModeLabel"):finishtweening():diffusealpha(0)
 				self:GetParent():GetChild("SRPGLogo"):diffusealpha(0):visible(false)
 				self:GetParent():GetChild("ITLLogo"):diffusealpha(0):visible(false)
+				self:GetParent():GetChild("ACLogo"):diffusealpha(0):visible(false)
+				self:GetParent():GetChild("ACModeLabel"):diffusealpha(0):visible(false)
 				self:GetParent():GetChild("Outline"):diffusealpha(0):visible(false)
 				self:GetParent():GetChild("Background"):diffusealpha(0):visible(false)
-
+				
 				if IsItlSong(player) then
 					UpdatePathMap(player, SL[pn].Streams.Hash)
 				end
-
+				
 				ResetAllData()
+				-- Simply Nino: local scores are ready right away; they join the
+				-- rotation (last) once the first online response shows the box.
 				PopulateLocalScores()
-
-				pendingRequests = 0
-				if canSendGS then pendingRequests = pendingRequests + 2 end -- official + boogie
-				if canSendAC then pendingRequests = pendingRequests + 1 end
-
-				-- Send GrooveStats and BoogieStats in parallel -- one to the
-				-- official server, one to the BoogieStats proxy -- so both can
-				-- be shown, regardless of the EnableBoogieStats setting.
-				if canSendGS then
-					local query = {
-						maxLeaderboardResults=NumEntries,
-					}
-					query["chartHashP"..n] = SL[pn].Streams.Hash
-					local headers = {}
-					headers["x-api-key-player-"..n] = SL[pn].ApiKey
-					local endpoint = "?action=playerLeaderboards&"..NETWORK:EncodeQueryParameters(query)
-
-					self:GetParent():GetChild("OfficialRequester"):playcommand("MakeGrooveStatsRequest", {
-						endpoint=endpoint,
+				if sendRequest then
+					-- GS HTTP request
+					self:playcommand("MakeGrooveStatsRequest", {
+						endpoint="?action=playerLeaderboards&"..NETWORK:EncodeQueryParameters(query),
 						method="GET",
 						headers=headers,
 						timeout=10,
-						callback=IfCurrent(OfficialLeaderboardRequestProcessor),
-						args=self:GetParent(),
+						callback=LeaderboardRequestProcessor,
+						args={parent=self:GetParent(), generation=myGeneration},
 					})
-					self:GetParent():GetChild("BoogieRequester"):playcommand("MakeGrooveStatsRequest", {
-						endpoint=endpoint,
-						method="GET",
-						headers=headers,
-						timeout=10,
-						callback=IfCurrent(BoogieLeaderboardRequestProcessor),
-						args=self:GetParent(),
-					})
-				end
-
-				-- ArrowCloud is a different, non-GrooveStats-compatible API
-				-- (Bearer auth, different base URL), so it's sent directly
-				-- rather than through the OfficialRequester/BoogieRequester
-				-- RequestResponseActors.
-				if canSendAC then
-					local acHeaders = {
-						["Authorization"] = "Bearer " .. SL[pn].ArrowCloudApiKey,
-					}
-					local master = self:GetParent()
-					NETWORK:HttpRequest{
-						url = SL.ArrowCloud.BaseURL .. "/v1/chart/" .. SL[pn].Streams.Hash .. "/leaderboards",
-						method = "GET",
-						headers = acHeaders,
-						connectTimeout = SL.ArrowCloud.RequestTimeout,
-						transferTimeout = SL.ArrowCloud.RequestTimeout,
-						onResponse = function(acres)
-							IfCurrent(ArrowCloudRequestProcessor)(acres, master)
-						end
-					}
 				end
 			else
-				-- Nothing available (no GrooveStats API Key, ArrowCloud
-				-- disabled/no key, or the GrooveStats service is disabled):
-				-- fall back to showing just the machine's local high scores.
-				-- Explicitly clear the GrooveStats/Boogie/ArrowCloud/EX
-				-- decorations so they can't get stuck visible from an earlier
-				-- pass through the canSendGS/canSendAC branch (e.g. before a
-				-- chart hash was available).
-				currentHash = "nothing"
+				-- Simply Nino: no online leaderboard to ask (no API keys, ArrowCloud
+				-- disabled, GrooveStats hidden outside event packs...). Show just the
+				-- machine's local high scores instead of no box at all.
+				if self.IsParsing[1] or self.IsParsing[2] then return end
+				-- Drop anything still in flight for the previous chart.
+				requestGeneration = requestGeneration + 1
 				pendingRequests = 0
+				gsPending = false
+				firstResponseHandled = true
+				currentHash = "nothing"
 				ResetAllData()
-				self:GetParent():GetChild("GrooveStatsLogo"):stopeffect():visible(false):diffusealpha(0)
-				self:GetParent():GetChild("BoogieStatsLogo"):stopeffect():visible(false):diffusealpha(0)
-				self:GetParent():GetChild("BoogieStatsEXLogo"):stopeffect():visible(false):diffusealpha(0)
-				self:GetParent():GetChild("ArrowCloudLogo"):stopeffect():visible(false):diffusealpha(0)
-				self:GetParent():GetChild("ArrowCloudModeLabel"):finishtweening():diffusealpha(0)
-				self:GetParent():GetChild("EXText"):finishtweening():diffusealpha(0)
 				PopulateLocalScores()
-				self:GetParent():visible(true)
-				self:GetParent():queuecommand("CheckScorebox")
+				local parent = self:GetParent()
+				parent:GetChild("LoadingSpinner"):visible(false)
+				parent:GetChild("GrooveStatsLogo"):stopeffect():visible(false)
+				parent:GetChild("BoogieStatsLogo"):stopeffect():visible(false)
+				parent:GetChild("BoogieStatsEXLogo"):stopeffect():visible(false)
+				parent:visible(true)
+				parent:queuecommand("CheckScorebox")
 			end
+		end,
+	ArrowCloudWatchdogCommand=function(self)
+		-- See the sleep/queuecommand scheduled right after the ArrowCloud HttpRequest
+		-- in MakeRequestCommand. If this generation's request never resolved
+		-- (onResponse simply never called - not even with an error), treat it the
+		-- same as an error response instead of leaving the box on the loading
+		-- spinner forever.
+		if self.acWatchdogGeneration ~= requestGeneration then return end
+		if firstResponseHandled then return end
+		Trace("[Scorebox][AC] "..tostring(self.acWatchdogContext).." WATCHDOG FIRED - request never resolved, giving up")
+		ShowArrowCloudFailure("Failed to Load 😞")
+		pendingRequests = math.max(0, pendingRequests - 1)
+		firstResponseHandled = true
+		self:GetParent():queuecommand("CheckScorebox")
+	end,
+	-- Deferred from the hashFailed branch in MakeRequestCommand - see the comment
+	-- there. Runs after ResetAllData() has already happened for this request cycle.
+	ArrowCloudHashFailedCommand=function(self)
+		if self.hashFailedGeneration ~= requestGeneration then return end
+		ShowArrowCloudFailure("Chart Unsupported")
+		pendingRequests = math.max(0, pendingRequests - 1)
+		if not firstResponseHandled then
+			firstResponseHandled = true
+			self:GetParent():queuecommand("CheckScorebox")
 		end
-	},
-
-	-- Two independent requesters, each pinned to a specific server
-	-- regardless of the EnableBoogieStats preference (see GrooveStatsURL()
-	-- in SL-Helpers-GrooveStats.lua). The coordinator above triggers both.
-	RequestResponseActor(0, 0, "official")..{
-		Name="OfficialRequester",
-	},
-	RequestResponseActor(0, 0, "boogie")..{
-		Name="BoogieRequester",
+	end,
 	},
 
 	-- Outline
@@ -875,7 +1079,7 @@ local af = Def.ActorFrame{
 			self:setsize(width + border, height + border)
 		end,
 		LoopScoreboxCommand=function(self)
-			self:linear(transition_seconds):diffuse(style_color[cur_style])
+			self:linear(anim_seconds):diffuse(style_color[cur_style])
 		end,
 		ResetCommand=function(self) self:stoptweening() end,
 		OffCommand=function(self) self:stoptweening() end
@@ -900,18 +1104,47 @@ local af = Def.ActorFrame{
 			self:setsize(width, height)
 		end,
 	},
+	-- Local/machine scores tint (Simply Nino; no logo for this one)
+	Def.Quad{
+		Name="LocalScoresBackground",
+		InitCommand=function(self)
+			self:diffuse(style_color[LOCAL_STYLE]):setsize(width, height):diffusealpha(0)
+			if IsNotWide and #GAMESTATE:GetHumanPlayers() > 1 then
+				self:setsize(width - 40, height)
+			end
+		end,
+		PlayerJoinedMessageCommand=function(self,params)
+			if IsNotWide then
+				self:setsize(width - 40, height)
+			else
+				self:setsize(width, height)
+			end
+		end,
+		PlayerUnjoinedMessageCommand=function(self,params)
+			self:setsize(width, height)
+		end,
+		LoopScoreboxCommand=function(self)
+			if cur_style == LOCAL_STYLE then
+				self:linear(anim_seconds/2):diffusealpha(0.25)
+			else
+				self:sleep(anim_seconds/2):linear(anim_seconds/2):diffusealpha(0)
+			end
+		end,
+		ResetCommand=function(self) self:stoptweening() end,
+		OffCommand=function(self) self:stoptweening() end
+	},
 	-- GrooveStats Logo
 	Def.Sprite{
 		Texture=THEME:GetPathG("", "GrooveStats.png"),
 		Name="GrooveStatsLogo",
 		InitCommand=function(self)
-			self:zoom(0.8 * scale):diffusealpha(0.5)
+			self:zoom(0.8):diffusealpha(0.5)
 		end,
 		LoopScoreboxCommand=function(self)
 			if cur_style == 0 or cur_style == 1 then
-				self:sleep(transition_seconds/2):linear(transition_seconds/2):diffusealpha(0.5)
+				self:sleep(anim_seconds/2):linear(anim_seconds/2):diffusealpha(0.5)
 			else
-				self:linear(transition_seconds/2):diffusealpha(0)
+				self:linear(anim_seconds/2):diffusealpha(0)
 			end
 		end,
 		ResetCommand=function(self) self:stoptweening() end,
@@ -922,13 +1155,13 @@ local af = Def.ActorFrame{
 		Texture=THEME:GetPathG("", "BoogieStats.png"),
 		Name="BoogieStatsLogo",
 		InitCommand=function(self)
-			self:zoom(0.8 * scale):diffusealpha(0)
+			self:zoom(0.8):diffusealpha(0.5)
 		end,
 		LoopScoreboxCommand=function(self)
-			if cur_style == 2 then
-				self:sleep(transition_seconds/2):linear(transition_seconds/2):diffusealpha(0.5)
+			if cur_style == 0 or cur_style == 1 then
+				self:sleep(anim_seconds/2):linear(anim_seconds/2):diffusealpha(0.5)
 			else
-				self:linear(transition_seconds/2):diffusealpha(0)
+				self:linear(anim_seconds/2):diffusealpha(0)
 			end
 		end,
 		ResetCommand=function(self) self:stoptweening() end,
@@ -939,33 +1172,30 @@ local af = Def.ActorFrame{
 		Texture=THEME:GetPathG("", "BoogieStatsEX.png"),
 		Name="BoogieStatsEXLogo",
 		InitCommand=function(self)
-			self:zoom(0.8 * scale):diffusealpha(0)
+			self:zoom(0.8):diffusealpha(0.5)
 		end,
 		LoopScoreboxCommand=function(self)
-			if cur_style == 3 then
-				self:sleep(transition_seconds/2):linear(transition_seconds/2):diffusealpha(0.5)
+			if cur_style == 0 then
+				self:sleep(anim_seconds/2):linear(anim_seconds/2):diffusealpha(0.5)
 			else
-				self:linear(transition_seconds/2):diffusealpha(0)
+				self:linear(anim_seconds/2):diffusealpha(0)
 			end
 		end,
 		ResetCommand=function(self) self:stoptweening() end,
 		OffCommand=function(self) self:stoptweening():stopeffect() end
 	},
-	-- EX Text -- only for GrooveStats EX. BoogieStats EX uses its own
-	-- "BoogieStatsEX.png" texture, which already has "EX" drawn into it,
-	-- so adding this badge there would overlap/double up with it.
+	-- EX Text
 	Def.BitmapText{
-		Name="EXText",
 		Font=ThemePrefs.Get("ThemeFont") .. " Normal",
 		Text="EX",
 		InitCommand=function(self)
-			self:diffusealpha(0):x(2 * scale):y(-5 * scale):zoom(scale)
+			self:diffusealpha(0):x(2):y(-5)
 		end,
 		LoopScoreboxCommand=function(self)
-			if cur_style == 1 then
-				self:sleep(transition_seconds/2):linear(transition_seconds/2):diffusealpha(0.3)
+			if (cur_style == 1 and not SL["P"..n].ActiveModifiers.ShowExScore) or (cur_style == 0 and SL["P"..n].ActiveModifiers.ShowExScore) then
+				self:sleep(anim_seconds/2):linear(anim_seconds/2):diffusealpha(0.3)
 			else
-				self:linear(transition_seconds/2):diffusealpha(0)
+				self:linear(anim_seconds/2):diffusealpha(0)
 			end
 		end,
 		ResetCommand=function(self) self:stoptweening() end,
@@ -976,13 +1206,13 @@ local af = Def.ActorFrame{
 		Texture=THEME:GetPathG("", "_VisualStyles/SRPG10/logo_alt (doubleres).png"),
 		Name="SRPGLogo",
 		InitCommand=function(self)
-			self:diffusealpha(0.4):zoom(0.07 * scale):diffusealpha(0)
+			self:diffusealpha(0.4):zoom(0.07):diffusealpha(0)
 		end,
 		LoopScoreboxCommand=function(self)
-			if cur_style == 4 then
-				self:linear(transition_seconds/2):diffusealpha(0.5)
+			if cur_style == 2 then
+				self:linear(anim_seconds/2):diffusealpha(0.5)
 			else
-				self:sleep(transition_seconds/2):linear(transition_seconds/2):diffusealpha(0)
+				self:sleep(anim_seconds/2):linear(anim_seconds/2):diffusealpha(0)
 			end
 		end,
 		ResetCommand=function(self) self:stoptweening() end,
@@ -993,81 +1223,100 @@ local af = Def.ActorFrame{
 		Texture=THEME:GetPathG("", "ITL.png"),
 		Name="ITLLogo",
 		InitCommand=function(self)
-			self:diffusealpha(0.2):zoom(0.45 * scale):diffusealpha(0)
+			self:diffusealpha(0.2):zoom(0.45):diffusealpha(0)
 		end,
 		LoopScoreboxCommand=function(self)
-			if cur_style == 5 then
-				self:linear(transition_seconds/2):diffusealpha(0.2)
+			if cur_style == 3 then
+				self:linear(anim_seconds/2):diffusealpha(0.2)
 			else
-				self:sleep(transition_seconds/2):linear(transition_seconds/2):diffusealpha(0)
+				self:sleep(anim_seconds/2):linear(anim_seconds/2):diffusealpha(0)
 			end
 		end,
 		ResetCommand=function(self) self:stoptweening() end,
 		OffCommand=function(self) self:stoptweening() end
 	},
-	-- ArrowCloud Logo (shared by ITG/EX/HardEX; the outline color already
-	-- distinguishes which sub-style is showing). "ac logo.png" is a huge
-	-- 1196x1196 source image, unlike GrooveStats/BoogieStats.png at
-	-- 128x128, so its zoom has to be scaled down by that same ratio
-	-- (128/1196) to end up the same rendered size as those.
+
+	-- ArrowCloud Logo
 	Def.Sprite{
 		Texture=THEME:GetPathG("", "Arrow Cloud/ac logo.png"),
-		Name="ArrowCloudLogo",
+		Name="ACLogo",
 		InitCommand=function(self)
-			self:zoom(0.08 * scale):diffusealpha(0)
+			-- Reduced scale (was 0.42); 0.14 approximates one-third the previous size
+			self:diffusealpha(0):zoom(0.08):xy(0,0)
 		end,
 		LoopScoreboxCommand=function(self)
-			if cur_style == 6 or cur_style == 7 or cur_style == 8 then
-				self:sleep(transition_seconds/2):linear(transition_seconds/2):diffusealpha(0.25)
+			if IsArrowCloudStyle(cur_style) then
+				self:sleep(anim_seconds/2):linear(anim_seconds/2):diffusealpha(0.25)
 			else
-				self:linear(transition_seconds/2):diffusealpha(0)
+				self:linear(anim_seconds/2):diffusealpha(0)
 			end
 		end,
 		ResetCommand=function(self) self:stoptweening() end,
-		OffCommand=function(self) self:stoptweening():stopeffect() end
+		OffCommand=function(self) self:stoptweening() end
 	},
-	-- ArrowCloud mode label (ITG / EX / H.EX), as in the official Arrow Cloud theme
-	Def.BitmapText{
-		Name="ArrowCloudModeLabel",
-		Font=ThemePrefs.Get("ThemeFont") .. " Normal",
+
+	-- ArrowCloud Mode Text (bottom-right ITG / EX / H.EX)
+	LoadFont(ThemePrefs.Get("ThemeFont") .. " Normal")..{
+		Name="ACModeLabel",
 		Text="",
 		InitCommand=function(self)
-			self:diffusealpha(0):zoom(scale)
+			self:diffusealpha(0):zoom(1.0):horizalign(center):vertalign(middle)
+			self:xy(0,0)
 		end,
 		LoopScoreboxCommand=function(self)
-			local labels = { [6]={"ITG", ArrowCloudITG}, [7]={"EX", ArrowCloudEX}, [8]={"H.EX", ArrowCloudHardEX} }
-			local label = labels[cur_style]
-			if label then
-				self:settext(label[1]):diffuse(label[2]):diffusealpha(0)
-				self:sleep(transition_seconds/2):linear(transition_seconds/2):diffusealpha(0.65)
+			local label = ""
+			if     cur_style == 4 then label = "ITG"
+			elseif cur_style == 5 then label = "EX"
+			elseif cur_style == 6 then label = "H.EX" end
+			if label ~= "" then
+				-- Explicit colors per request
+				if label == "ITG" then
+					self:diffuse(SL.JudgmentColors["FA+"][2])
+				elseif label == "EX" then
+					self:diffuse(SL.JudgmentColors["FA+"][1])
+				elseif label == "H.EX" then
+					self:diffuse(SL.JudgmentColors["FA+"][7])
+				end
+				self:settext(label)
+				self:sleep(anim_seconds/2):linear(anim_seconds/2):diffusealpha(0.65)
 			else
-				self:linear(transition_seconds/2):diffusealpha(0)
+				self:linear(anim_seconds/2):diffusealpha(0)
 			end
 		end,
 		ResetCommand=function(self) self:stoptweening() end,
 		OffCommand=function(self) self:stoptweening() end
 	},
-	-- Local/Machine scores background tint (no logo image yet; aqua blue fill)
-	Def.Quad{
-		Name="LocalScoresBackground",
+
+	-- Generic loading spinner, shown from the moment a request is fired until the
+	-- first response (GS or AC) actually has content to display - see
+	-- MakeRequestCommand. Deliberately not GrooveStats-branded since this box may
+	-- be showing ArrowCloud-only results.
+	Def.Sprite{
+		Texture=THEME:GetPathG("", "LoadingSpinner 10x3.png"),
+		Name="LoadingSpinner",
+		Frames=Sprite.LinearFrames(30,1),
 		InitCommand=function(self)
-			self:diffuse(LocalScoreCAB):zoomto(width, height):diffusealpha(0)
+			self:zoom(0.15):diffuse(GetHexColor(SL.Global.ActiveColorIndex, true)):visible(false)
+		end,
+		VisualStyleSelectedMessageCommand=function(self)
+			self:diffuse(GetHexColor(SL.Global.ActiveColorIndex, true))
 		end,
 		LoopScoreboxCommand=function(self)
-			if cur_style == 9 then
-				self:linear(transition_seconds/2):diffusealpha(0.25)
-			else
-				self:sleep(transition_seconds/2):linear(transition_seconds/2):diffusealpha(0)
+			-- Keep spinning while GS is still in flight (it's typically much slower
+			-- than AC, so the box is often already showing AC data here); hide once
+			-- nothing is left pending.
+			if not gsPending then
+				self:visible(false)
 			end
 		end,
 		ResetCommand=function(self) self:stoptweening() end,
-		OffCommand=function(self) self:stoptweening() end
+		OffCommand=function(self) self:stoptweening():visible(false) end
 	},
 }
 
 for i=1,NumEntries do
-	local y = -height/2 + row_height * i - row_height/2
-	local zoom = 0.87 * scale
+	local y = -height/2 + 16 * i - 8
+	local zoom = 0.87
 
 	-- Rank 1 gets a crown.
 	if i == 1 then
@@ -1075,28 +1324,35 @@ for i=1,NumEntries do
 			Name="Rank"..i,
 			Texture=THEME:GetPathG("", "crown.png"),
 			InitCommand=function(self)
-				self:zoom(0.09 * scale):xy(-width/2 + 14 * scale, y):diffusealpha(0)
+				self:zoom(0.09):xy(-width/2 + 14, y):diffusealpha(0)
 				if IsNotWide and #GAMESTATE:GetHumanPlayers() > 1 then
-					self:x(-width/2 + 32 * scale)
+					self:x(-width/2 + 32)
 				end
 			end,
 			PlayerJoinedMessageCommand=function(self,params)
 				if IsNotWide then
-					self:x(-width/2 + 32 * scale)
+					self:x(-width/2 + 32)
 				else
-					self:x(-width/2 + 14 * scale)
+					self:x(-width/2 + 14)
 				end
 			end,
 			PlayerUnjoinedMessageCommand=function(self,params)
 				self:x(-width/2 + 14)
 			end,
 			LoopScoreboxCommand=function(self)
-				self:linear(transition_seconds/2):diffusealpha(0):queuecommand("SetScorebox")
+				self:linear(anim_seconds/2):diffusealpha(0):queuecommand("SetScorebox")
 			end,
 			SetScoreboxCommand=function(self)
+				local displayRows = RowsForStyle(cur_style)
+				if i > displayRows then self:visible(false) return end
+				local spacing = RowSpacingForStyle(cur_style)
+				local yy = -height/2 + spacing * i - spacing/2
+				self:y(yy):zoom(CrownZoomForStyle(cur_style)):visible(true)
 				local score = all_data[cur_style+1]["scores"][i]
 				if score.rank ~= "" then
-					self:linear(transition_seconds/2):diffusealpha(1)
+					self:linear(anim_seconds/2):diffusealpha(1)
+				else
+					self:diffusealpha(0)
 				end
 			end,
 			ResetCommand=function(self) self:stoptweening() end,
@@ -1107,25 +1363,30 @@ for i=1,NumEntries do
 			Name="Rank"..i,
 			Text="",
 			InitCommand=function(self)
-				self:diffuse(Color.White):xy(-width/2 + 27 * scale, y):maxwidth(30 * scale):horizalign(right):zoom(zoom)
+				self:diffuse(Color.White):xy(-width/2 + 27, y):maxwidth(30):horizalign(right):zoom(zoom)
 				if IsNotWide and #GAMESTATE:GetHumanPlayers() > 1 then
-					self:x(-width/2 + 42 * scale)
+					self:x(-width/2 + 42)
 				end
 			end,
 			PlayerJoinedMessageCommand=function(self,params)
 				if IsNotWide then
-					self:x(-width/2 + 42 * scale)
+					self:x(-width/2 + 42)
 				else
-					self:x(-width/2 + 27 * scale)
+					self:x(-width/2 + 27)
 				end
 			end,
 			PlayerUnjoinedMessageCommand=function(self,params)
-				self:x(-width/2 + 27 * scale)
+				self:x(-width/2 + 27)
 			end,
 			LoopScoreboxCommand=function(self)
-				self:linear(transition_seconds/2):diffusealpha(0):queuecommand("SetScorebox")
+				self:linear(anim_seconds/2):diffusealpha(0):queuecommand("SetScorebox")
 			end,
 			SetScoreboxCommand=function(self)
+				local displayRows = RowsForStyle(cur_style)
+				if i > displayRows then self:visible(false) return end
+				local spacing = RowSpacingForStyle(cur_style)
+				local yy = -height/2 + spacing * i - spacing/2
+				self:y(yy):zoom(TextZoomForStyle(cur_style)):visible(true)
 				local score = all_data[cur_style+1]["scores"][i]
 				local clr = Color.White
 				if score.isSelf then
@@ -1134,7 +1395,7 @@ for i=1,NumEntries do
 					clr = rival_color
 				end
 				self:settext(score.rank)
-				self:linear(transition_seconds/2):diffusealpha(1):diffuse(clr)
+				self:linear(anim_seconds/2):diffusealpha(1):diffuse(clr)
 			end,
 			ResetCommand=function(self) self:stoptweening() end,
 			OffCommand=function(self) self:stoptweening() end
@@ -1145,25 +1406,30 @@ for i=1,NumEntries do
 		Name="Name"..i,
 		Text="",
 		InitCommand=function(self)
-			self:diffuse(Color.White):xy(-width/2 + 30 * scale, y):maxwidth(100 * scale):horizalign(left):zoom(zoom)
+			self:diffuse(Color.White):xy(-width/2 + 30, y):maxwidth(100):horizalign(left):zoom(zoom)
 			if IsNotWide and #GAMESTATE:GetHumanPlayers() > 1 then
-				self:x(-width/2 + 45 * scale):maxwidth(70 * scale)
+				self:x(-width/2 + 45):maxwidth(70)
 			end
 		end,
 		PlayerJoinedMessageCommand=function(self,params)
 			if IsNotWide then
-				self:x(-width/2 + 45 * scale):maxwidth(70 * scale)
+				self:x(-width/2 + 45):maxwidth(70)
 			else
-				self:x(-width/2 + 30 * scale):maxwidth(100 * scale)
+				self:x(-width/2 + 30):maxwidth(100)
 			end
 		end,
 		PlayerUnjoinedMessageCommand=function(self,params)
-			self:x(-width/2 + 30 * scale):maxwidth(100 * scale)
+			self:x(-width/2 + 30):maxwidth(100)
 		end,
 		LoopScoreboxCommand=function(self)
-			self:linear(transition_seconds/2):diffusealpha(0):queuecommand("SetScorebox")
+			self:linear(anim_seconds/2):diffusealpha(0):queuecommand("SetScorebox")
 		end,
 		SetScoreboxCommand=function(self)
+			local displayRows = RowsForStyle(cur_style)
+			if i > displayRows then self:visible(false) return end
+			local spacing = RowSpacingForStyle(cur_style)
+			local yy = -height/2 + spacing * i - spacing/2
+			self:y(yy):zoom(TextZoomForStyle(cur_style)):visible(true)
 			local score = all_data[cur_style+1]["scores"][i]
 			local clr = Color.White
 			if score.isSelf then
@@ -1172,7 +1438,7 @@ for i=1,NumEntries do
 				clr = rival_color
 			end
 			self:settext(score.name)
-			self:linear(transition_seconds/2):diffusealpha(1):diffuse(clr)
+			self:linear(anim_seconds/2):diffusealpha(1):diffuse(clr)
 		end,
 		ResetCommand=function(self) self:stoptweening() end,
 		OffCommand=function(self) self:stoptweening() end
@@ -1182,39 +1448,47 @@ for i=1,NumEntries do
 		Name="Score"..i,
 		Text="",
 		InitCommand=function(self)
-			self:diffuse(Color.White):xy(-width/2 + 160 * scale, y):horizalign(right):zoom(zoom)
+			self:diffuse(Color.White):xy(-width/2 + 160, y):horizalign(right):zoom(zoom)
 			if IsNotWide and #GAMESTATE:GetHumanPlayers() > 1 then
-				self:x(-width/2 + 140 * scale)
+				self:x(-width/2 + 140)
 			end
 		end,
 		PlayerJoinedMessageCommand=function(self,params)
 			if IsNotWide then
-				self:x(-width/2 + 140 * scale)
+				self:x(-width/2 + 140)
 			else
-				self:x(-width/2 + 160 * scale)
+				self:x(-width/2 + 160)
 			end
 		end,
 		PlayerUnjoinedMessageCommand=function(self,params)
-			self:x(-width/2 + 160 * scale)
+			self:x(-width/2 + 160)
 		end,
 		LoopScoreboxCommand=function(self)
-			self:linear(transition_seconds/2):diffusealpha(0):queuecommand("SetScorebox")
+			self:linear(anim_seconds/2):diffusealpha(0):queuecommand("SetScorebox")
 		end,
 		SetScoreboxCommand=function(self)
+			local displayRows = RowsForStyle(cur_style)
+			if i > displayRows then self:visible(false) return end
+			local spacing = RowSpacingForStyle(cur_style)
+			local yy = -height/2 + spacing * i - spacing/2
+			self:y(yy):zoom(TextZoomForStyle(cur_style)):visible(true)
 			local score = all_data[cur_style+1]["scores"][i]
 			local clr = Color.White
 			if score.isFail then
 				clr = Color.Red
+			elseif cur_style == 6 then
+				-- HardEX pane: render scores in pink
+				clr = SL.JudgmentColors["FA+"][7]
 			elseif score.isEx then
-				-- ArrowCloud HardEX scores are pink, as in the official Arrow Cloud theme.
-				clr = (cur_style == 8) and ArrowCloudHardEX or SL.JudgmentColors["FA+"][1]
+				-- EX scoring (non-HardEX) in red
+				clr = SL.JudgmentColors["FA+"][1]
 			elseif score.isSelf then
 				clr = self_color
 			elseif score.isRival then
 				clr = rival_color
 			end
 			self:settext(score.score)
-			self:linear(transition_seconds/2):diffusealpha(1):diffuse(clr)
+			self:linear(anim_seconds/2):diffusealpha(1):diffuse(clr)
 		end,
 		ResetCommand=function(self) self:stoptweening() end,
 		OffCommand=function(self) self:stoptweening() end
