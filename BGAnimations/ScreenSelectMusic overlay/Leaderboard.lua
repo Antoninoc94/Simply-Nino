@@ -10,11 +10,25 @@ local SetEntryText = function(rank, name, score, date, actor)
 	actor:GetChild("Date"):settext(date)
 end
 
+-- Official Arrow Cloud theme look for Arrow Cloud panes: Arrow Cloud blue header,
+-- an ITG/EX/HardEX badge on the right, and scores colored by leaderboard type.
+local ArrowCloudHeaderColor = color("#2a6099")
+local ArrowCloudTypeColors = {
+	ITG = Color.White,
+	EX = SL.JudgmentColors["FA+"][1],
+	HardEX = SL.JudgmentColors["FA+"][7],
+}
+
 local SetLeaderboardForPlayer = function(player_num, leaderboard, leaderboardData, isRanked)
 	if leaderboard == nil or leaderboardData == nil then return end
 	local playerStr = "player"..player_num
 	local entryNum = 1
 	local rivalNum = 1
+
+	local acType = leaderboardData["ACType"]
+	leaderboard:GetChild("HeaderBackground"):diffuse(acType and ArrowCloudHeaderColor or Color.Blue)
+	leaderboard:GetChild("TypeBadge"):settext(acType or ""):visible(acType ~= nil)
+	local scoreColor = acType and ArrowCloudTypeColors[acType] or Color.White
 
 	
 	if leaderboardData["Disabled"] then
@@ -56,6 +70,7 @@ local SetLeaderboardForPlayer = function(player_num, leaderboard, leaderboardDat
 				if not added[gsEntry["name"]] then
 					added[gsEntry["name"]] = true
 					local entry = leaderboard:GetChild("LeaderboardEntry"..entryNum)
+					entry:GetChild("Score"):diffuse(Color.White)
 					SetEntryText(
 						gsEntry["rank"]..".",
 						gsEntry["name"],
@@ -86,6 +101,7 @@ local SetLeaderboardForPlayer = function(player_num, leaderboard, leaderboardDat
 						leaderboard:GetChild("Self"):y(entry:GetY()):visible(true)
 					else
 						entry:diffuse(Color.White)
+						entry:GetChild("Score"):diffuse(scoreColor)
 					end
 
 					-- Why does this work for normal entries but not for Rivals/Self where
@@ -145,158 +161,191 @@ local getLocalLeaderboard = function(pn)
     end
     return localData
 end
-local LeaderboardRequestProcessor = function(res, master)
-	if master == nil then return end
+-- Official GrooveStats and BoogieStats are now queried as two independent,
+-- parallel requests (instead of BoogieStats silently replacing GrooveStats
+-- whenever EnableBoogieStats is on), so both can appear as separate entries
+-- to cycle through with left/right. pendingRequests tracks how many of the
+-- two responses (per player) we're still waiting on; once it hits 0 we
+-- assemble the final list from whichever succeeded.
+local pendingRequests = {P1=0, P2=0}
+local officialResponseData = {P1=nil, P2=nil}
+local boogieResponseData = {P1=nil, P2=nil}
+-- ArrowCloud is queried per-player (different auth/endpoint shape from
+-- GrooveStats' combined P1+P2 request), so each player's raw parsed
+-- response (or nil) is stored here until it's folded into their list.
+local acResponseData = {P1=nil, P2=nil}
+-- Set once this popup's screen is being left. ArrowCloud's request goes out
+-- as a direct NETWORK:HttpRequest (not through RequestResponseActor, which
+-- already guards GrooveStats/BoogieStats against this), so its response can
+-- arrive after the LeaderboardMaster actor has been destroyed -- touching
+-- it at that point throws "stale Actor referenced".
+local leaving_screen = false
 
-	if res.error or res.statusCode ~= 200 then
-		local error = res.error and ToEnumShortString(res.error) or nil
-		local text = ""
-		if error == "Timeout" then
-			text = "Timed Out"
-		elseif error or (res.statusCode ~= nil and res.statusCode ~= 200) then
-			text = "Failed to Load 😞"
-		end
-		for i=1, 2 do
-			local pn = "P"..i
-			local leaderboard = master:GetChild(pn.."Leaderboard")
-			local leaderboardList = master[pn]["Leaderboards"]
-			local localData = getLocalLeaderboard(pn)
+local FinalizeLeaderboardsForPlayer = function(i, master)
+	local pn = "P"..i
+	local leaderboard = master:GetChild(pn.."Leaderboard")
+	local leaderboardList = master[pn]["Leaderboards"]
+
+	local data = officialResponseData[pn]
+	local bdata = boogieResponseData[pn]
+
+	if data then
+		master[pn].isRanked = data["isRanked"]
+
+		if data["gsLeaderboard"] then
 			leaderboardList[#leaderboardList + 1] = {
-				Name="Machine's  Best",
-				Data=DeepCopy(localData),
+				Name="GrooveStats",
+				Data=DeepCopy(data["gsLeaderboard"]),
 				IsEX=false
 			}
-			master[pn]["LeaderboardIndex"] = 1
-			for j=1, NumEntries do
-				local entry = leaderboard:GetChild("LeaderboardEntry"..j)
-				if j == 1 then
-					SetEntryText("", text, "", "", entry)
-				else
-					-- Empty out the remaining rows.
-					SetEntryText("", "", "", "", entry)
-				end
-			end
 		end
-		return
+		if data["exLeaderboard"] then
+			leaderboardList[#leaderboardList + 1] = {
+				Name="GrooveStats",
+				Data=DeepCopy(data["exLeaderboard"]),
+				IsEX=true
+			}
+		end
 	end
 
-	local data = JsonDecode(res.body)
-
-	for i=1, 2 do
-		local playerStr = "player"..i
-		local pn = "P"..i
-		local leaderboard = master:GetChild(pn.."Leaderboard")
-		local leaderboardList = master[pn]["Leaderboards"]
-		local boogie = false
-		local boogie_ex = false
-		if res.headers["bs-leaderboard-player-" .. i] == "BS" then
-			boogie = true
-		elseif res.headers["bs-leaderboard-player-" .. i] == "BS-EX" then
-			boogie_ex = true
-		end
-
-		if data[playerStr] then
-			master[pn].isRanked = data[playerStr]["isRanked"]
-
-			-- First add the main leaderboard.
-			if boogie then
-				if data[playerStr]["gsLeaderboard"] then
-					leaderboardList[#leaderboardList + 1] = {
-						Name="BoogieStats",
-						Data=DeepCopy(data[playerStr]["gsLeaderboard"]),
-						IsEX=false
-					}
-					master[pn]["LeaderboardIndex"] = 1
-				end
-			elseif boogie_ex then
-				if data[playerStr]["gsLeaderboard"] then
-					leaderboardList[#leaderboardList + 1] = {
-						Name="BoogieStats",
-						Data=DeepCopy(data[playerStr]["gsLeaderboard"]),
-						IsEX=true
-					}
-					master[pn]["LeaderboardIndex"] = 1
-				end
-			elseif SL["P"..i].ActiveModifiers.ShowExScore then
-				-- If the player is using EX scoring, then we want to display the EX leaderboard first.
-				if data[playerStr]["exLeaderboard"] then
-					leaderboardList[#leaderboardList + 1] = {
-						Name="GrooveStats",
-						Data=DeepCopy(data[playerStr]["exLeaderboard"]),
-						IsEX=true
-					}
-					master[pn]["LeaderboardIndex"] = 1
-				end
-
-				if data[playerStr]["gsLeaderboard"] then
-					leaderboardList[#leaderboardList + 1] = {
-						Name="GrooveStats",
-						Data=DeepCopy(data[playerStr]["gsLeaderboard"]),
-						IsEX=false
-					}
-					master[pn]["LeaderboardIndex"] = 1
-				end
-			else
-				-- Display the main GrooveStats leaderboard first if player is not using EX scoring.
-				if data[playerStr]["gsLeaderboard"] then
-					leaderboardList[#leaderboardList + 1] = {
-						Name="GrooveStats",
-						Data=DeepCopy(data[playerStr]["gsLeaderboard"]),
-						IsEX=false
-					}
-					master[pn]["LeaderboardIndex"] = 1
-				end
-				
-				if data[playerStr]["exLeaderboard"] then
-					leaderboardList[#leaderboardList + 1] = {
-						Name="GrooveStats",
-						Data=DeepCopy(data[playerStr]["exLeaderboard"]),
-						IsEX=true
-					}
-					master[pn]["LeaderboardIndex"] = 1
-				end
-			end
-
-			-- Then any event leaderboards.
-			local events = {"rpg", "itl"}
-			for event in ivalues(events) do
-				if data[playerStr][event] and data[playerStr][event][event.."Leaderboard"] then
-					leaderboardList[#leaderboardList + 1] = {
-						Name=data[playerStr][event]["name"],
-						Data=DeepCopy(data[playerStr][event][event.."Leaderboard"]),
-						IsEX=(event == "itl")
-					}
-					master[pn]["LeaderboardIndex"] = 1
-				end
-			end
-
-			-- Display the local leaderboard last
-			local localData = getLocalLeaderboard(pn)
+	if bdata then
+		if bdata["gsLeaderboard"] then
 			leaderboardList[#leaderboardList + 1] = {
-				Name="Machine's  Best",
-				Data=DeepCopy(localData),
+				Name="BoogieStats",
+				Data=DeepCopy(bdata["gsLeaderboard"]),
 				IsEX=false
 			}
-			master[pn]["LeaderboardIndex"] = 1
+		end
+		if bdata["exLeaderboard"] then
+			leaderboardList[#leaderboardList + 1] = {
+				Name="BoogieStats",
+				Data=DeepCopy(bdata["exLeaderboard"]),
+				IsEX=true
+			}
+		end
+	end
 
-			if #leaderboardList > 1 then
-				leaderboard:GetChild("PaneIcons"):visible(true)
-			else
-				leaderboard:GetChild("PaneIcons"):visible(false)
+	if data then
+		local events = {"rpg", "itl"}
+		for event in ivalues(events) do
+			if data[event] and data[event][event.."Leaderboard"] then
+				leaderboardList[#leaderboardList + 1] = {
+					Name=data[event]["name"],
+					Data=DeepCopy(data[event][event.."Leaderboard"]),
+					IsEX=(event == "itl")
+				}
 			end
 		end
+	end
 
-		-- We assume that at least one leaderboard has been added.
-		-- If leaderboardData is nil as a result, the SetLeaderboardForPlayer
-		-- function will handle it.
-		local leaderboardData = leaderboardList[1]
-		SetLeaderboardForPlayer(i, leaderboard, leaderboardData, master[pn].isRanked)
+	local acdata = acResponseData[pn]
+	if acdata and type(acdata.leaderboards) == "table" then
+		for _, board in ipairs(acdata.leaderboards) do
+			local entries = {}
+			if type(board.scores) == "table" then
+				for _, s in ipairs(board.scores) do
+					entries[#entries + 1] = {
+						rank = s.rank or "",
+						name = s.alias or "--",
+						-- ArrowCloud scores are already formatted percentages
+						-- (e.g. "99.96"); scale to match GrooveStats' raw
+						-- integer convention since SetLeaderboardForPlayer
+						-- divides by 100 when displaying.
+						score = (tonumber(s.score) or 0) * 100,
+						date = "",
+						isSelf = not not s.isSelf,
+						isRival = not not s.isRival,
+						isFail = false,
+					}
+				end
+			end
+			leaderboardList[#leaderboardList + 1] = {
+				Name="Arrow Cloud",
+				Data=entries,
+				-- the ITG/EX/HardEX badge replaces the GrooveStats-style "EX" text
+				IsEX=false,
+				ACType=(board.type == "EX" or board.type == "HardEX") and board.type or "ITG",
+			}
+		end
+	end
+
+	-- Display the local leaderboard last
+	local localData = getLocalLeaderboard(pn)
+	leaderboardList[#leaderboardList + 1] = {
+		Name="Machine's  Best",
+		Data=DeepCopy(localData),
+		IsEX=false
+	}
+
+	master[pn]["LeaderboardIndex"] = 1
+	leaderboard:GetChild("PaneIcons"):visible(#leaderboardList > 1)
+
+	-- We assume that at least one leaderboard has been added.
+	SetLeaderboardForPlayer(i, leaderboard, leaderboardList[1], master[pn].isRanked)
+end
+
+-- Processes one response (from either server) and, once both the official
+-- and BoogieStats responses for a player have arrived (or failed), finalizes
+-- that player's leaderboard list.
+local ProcessLeaderboardResponse = function(res, master, dataStore)
+	if master == nil then return end
+
+	local data = nil
+	if not (res.error or res.statusCode ~= 200) then
+		data = JsonDecode(res.body)
+	end
+
+	for i=1, 2 do
+		local pn = "P"..i
+		if pendingRequests[pn] > 0 then
+			if data and data["player"..i] then
+				dataStore[pn] = data["player"..i]
+			end
+			pendingRequests[pn] = pendingRequests[pn] - 1
+			if pendingRequests[pn] == 0 then
+				FinalizeLeaderboardsForPlayer(i, master)
+			end
+		end
+	end
+end
+
+local OfficialLeaderboardProcessor = function(res, master)
+	ProcessLeaderboardResponse(res, master, officialResponseData)
+end
+
+local BoogieLeaderboardProcessor = function(res, master)
+	ProcessLeaderboardResponse(res, master, boogieResponseData)
+end
+
+-- Processes one player's ArrowCloud leaderboard response
+-- (GET /v1/chart/{hash}/leaderboards). Unlike GrooveStats/BoogieStats,
+-- ArrowCloud is queried per-player (see SendLeaderboardRequestCommand),
+-- so this takes the player string directly instead of reading both
+-- players out of a combined response body.
+local ArrowCloudLeaderboardProcessor = function(res, master, pn)
+	if master == nil or leaving_screen then return end
+
+	local parsed = nil
+	if res and res.statusCode == 200 and res.body then
+		local ok, decoded = pcall(JsonDecode, res.body)
+		if ok and type(decoded) == "table" and type(decoded.leaderboards) == "table" then
+			parsed = decoded
+		end
+	end
+
+	if pendingRequests[pn] > 0 then
+		acResponseData[pn] = parsed
+		pendingRequests[pn] = pendingRequests[pn] - 1
+		if pendingRequests[pn] == 0 then
+			FinalizeLeaderboardsForPlayer(pn == "P1" and 1 or 2, master)
+		end
 	end
 end
 
 local af = Def.ActorFrame{
 	Name="LeaderboardMaster",
 	InitCommand=function(self) self:visible(false) end,
+	OffCommand=function(self) leaving_screen = true end,
 	ShowLeaderboardCommand=function(self)
 		self:visible(true)
 		for i=1, 2 do
@@ -305,6 +354,10 @@ local af = Def.ActorFrame{
 			self[pn].isRanked = false
 			self[pn].Leaderboards = {}
 			self[pn].LeaderboardIndex = 0
+			pendingRequests[pn] = 0
+			officialResponseData[pn] = nil
+			boogieResponseData[pn] = nil
+			acResponseData[pn] = nil
 		end
 		MESSAGEMAN:Broadcast("ResetEntry")
 		-- Only make the request when this actor gets actually displayed through the sort menu.
@@ -349,27 +402,20 @@ local af = Def.ActorFrame{
 	},
 	RequestResponseActor(17, 50)..{
 		SendLeaderboardRequestCommand=function(self)
-			-- If a player does not have an API key or chart hash just show the local leaderboard.
-			for i=1,2 do
-				local pn = "P"..i
-				if SL[pn].ApiKey == "" or SL[pn].Streams.Hash == "" or not IsServiceAllowed(SL.GrooveStats.Leaderboard) then
-					local pn = "P"..i
-					local leaderboard = self:GetParent():GetChild(pn.."Leaderboard")
-					local leaderboardList = self:GetParent()[pn]["Leaderboards"]
-					local localData = getLocalLeaderboard(pn)
-					leaderboardList[#leaderboardList + 1] = {
-						Name="Machine's  Best",
-						Data=DeepCopy(localData),
-						IsEX=false
-					}
-					self:GetParent()[pn]["LeaderboardIndex"] = 1
-				end
+			local master = SCREENMAN:GetTopScreen():GetChild("Overlay"):GetChild("LeaderboardMaster")
+			local gsServiceAllowed = IsServiceAllowed(SL.GrooveStats.Leaderboard)
+
+			local function acEligible(pn)
+				return ThemePrefs.Get("EnableArrowCloud") and SL[pn].ArrowCloudApiKey ~= "" and SL[pn].Streams.Hash ~= ""
 			end
-			if not IsServiceAllowed(SL.GrooveStats.Leaderboard) then
-				if SL.GrooveStats.IsConnected then
-					-- If we disable the service from a previous request, surface it to the user here.
-					for i=1, 2 do
-						local pn = "P"..i
+
+			-- Surface a "GrooveStats disabled" notice, but only for players
+			-- who have no ArrowCloud fallback either -- otherwise they'll
+			-- just see ArrowCloud's leaderboard(s) once that response lands.
+			if not gsServiceAllowed and SL.GrooveStats.IsConnected then
+				for i=1, 2 do
+					local pn = "P"..i
+					if not acEligible(pn) then
 						local leaderboard = self:GetParent():GetChild(pn.."Leaderboard")
 						local leaderboardList = self:GetParent()[pn]["Leaderboards"]
 						leaderboardList[#leaderboardList + 1] = {
@@ -380,10 +426,9 @@ local af = Def.ActorFrame{
 						SetLeaderboardForPlayer(i, leaderboard, leaderboardList[1], false)
 					end
 				end
-				return
 			end
 
-			local sendRequest = false
+			local sendGS = false
 			local headers = {}
 			local query = {
 				maxLeaderboardResults=NumEntries,
@@ -391,26 +436,90 @@ local af = Def.ActorFrame{
 
 			for i=1,2 do
 				local pn = "P"..i
-				if SL[pn].ApiKey ~= "" and SL[pn].Streams.Hash ~= "" then
+				if gsServiceAllowed and SL[pn].ApiKey ~= "" and SL[pn].Streams.Hash ~= "" then
 					query["chartHashP"..i] = SL[pn].Streams.Hash
 					headers["x-api-key-player-"..i] = SL[pn].ApiKey
-					sendRequest = true
+					pendingRequests[pn] = pendingRequests[pn] + 2
+					sendGS = true
 				end
 			end
-			-- Only send the request if it's applicable.
-			-- Technically this should always be true since otherwise we wouldn't even get to this screen.
-			if sendRequest then
-				self:playcommand("MakeGrooveStatsRequest", {
-					endpoint="?action=playerLeaderboards&"..NETWORK:EncodeQueryParameters(query),
+			-- Send GrooveStats and BoogieStats in parallel -- one to the
+			-- official server, one to the BoogieStats proxy -- so both can
+			-- be shown, regardless of the EnableBoogieStats setting.
+			if sendGS then
+				local endpoint = "?action=playerLeaderboards&"..NETWORK:EncodeQueryParameters(query)
+				self:GetParent():GetChild("OfficialRequester"):playcommand("MakeGrooveStatsRequest", {
+					endpoint=endpoint,
 					method="GET",
 					headers=headers,
 					timeout=10,
-					callback=LeaderboardRequestProcessor,
-					args=SCREENMAN:GetTopScreen():GetChild("Overlay"):GetChild("LeaderboardMaster"),
+					callback=OfficialLeaderboardProcessor,
+					args=master,
+				})
+				self:GetParent():GetChild("BoogieRequester"):playcommand("MakeGrooveStatsRequest", {
+					endpoint=endpoint,
+					method="GET",
+					headers=headers,
+					timeout=10,
+					callback=BoogieLeaderboardProcessor,
+					args=master,
 				})
 			end
+
+			-- ArrowCloud is queried per-player (different auth/endpoint
+			-- shape from GrooveStats), independent of gsServiceAllowed.
+			for i=1,2 do
+				local pn = "P"..i
+				if acEligible(pn) then
+					pendingRequests[pn] = pendingRequests[pn] + 1
+					local acHeaders = {
+						["Authorization"] = "Bearer " .. SL[pn].ArrowCloudApiKey,
+					}
+					NETWORK:HttpRequest{
+						url = SL.ArrowCloud.BaseURL .. "/v1/chart/" .. SL[pn].Streams.Hash .. "/leaderboards?limit=" .. NumEntries,
+						method = "GET",
+						headers = acHeaders,
+						connectTimeout = SL.ArrowCloud.RequestTimeout,
+						transferTimeout = SL.ArrowCloud.RequestTimeout,
+						onResponse = function(res)
+							ArrowCloudLeaderboardProcessor(res, master, pn)
+						end
+					}
+				end
+			end
+
+			-- Players with neither GrooveStats nor ArrowCloud available get
+			-- the local leaderboard shown immediately (no network round-trip
+			-- to wait on).
+			for i=1,2 do
+				local pn = "P"..i
+				local hasGS = gsServiceAllowed and SL[pn].ApiKey ~= "" and SL[pn].Streams.Hash ~= ""
+				if not hasGS and not acEligible(pn) then
+					local leaderboard = self:GetParent():GetChild(pn.."Leaderboard")
+					local leaderboardList = self:GetParent()[pn]["Leaderboards"]
+					local localData = getLocalLeaderboard(pn)
+					leaderboardList[#leaderboardList + 1] = {
+						Name="Machine's  Best",
+						Data=DeepCopy(localData),
+						IsEX=false
+					}
+					self:GetParent()[pn]["LeaderboardIndex"] = 1
+					leaderboard:GetChild("PaneIcons"):visible(#leaderboardList > 1)
+					SetLeaderboardForPlayer(i, leaderboard, leaderboardList[1], false)
+				end
+			end
 		end
-	}
+	},
+
+	-- Two independent requesters, each pinned to a specific server
+	-- regardless of the EnableBoogieStats preference (see GrooveStatsURL()
+	-- in SL-Helpers-GrooveStats.lua). The coordinator above triggers both.
+	RequestResponseActor(17, 50, "official")..{
+		Name="OfficialRequester",
+	},
+	RequestResponseActor(17, 50, "boogie")..{
+		Name="BoogieRequester",
+	},
 }
 
 local paneWidth1Player = 330
@@ -474,8 +583,9 @@ for player in ivalues( PlayerNumber ) do
 			end
 		},
 
-		-- Blue Header
+		-- Blue Header (Arrow Cloud blue on Arrow Cloud panes)
 		Def.Quad {
+			Name="HeaderBackground",
 			InitCommand=function(self)
 				self:diffuse(Color.Blue):y(-paneHeight/2 + RowHeight/2)
 			end,
@@ -503,6 +613,18 @@ for player in ivalues( PlayerNumber ) do
 				self:zoom(0.5)
 				self:y(-paneHeight/2 + 12)
 				self:x(paneWidth/2 - 16)
+				self:visible(false)
+			end
+		},
+
+		-- Arrow Cloud leaderboard type badge (ITG / EX / HardEX)
+		LoadFont("Wendy/_wendy small").. {
+			Name="TypeBadge",
+			Text="",
+			InitCommand=function(self)
+				self:zoom(0.4):horizalign(right)
+				self:y(-paneHeight/2 + 12)
+				self:x(paneWidth/2 - 4)
 				self:visible(false)
 			end
 		},

@@ -29,9 +29,12 @@ All of the following was added by Nino on top of zarzob's ZMOD:
   `GetRotation`; not fed into `SL[pn].Rival`), a local-only box when no online service is usable,
   `stoptweening` on song change, `requestGeneration` bumped in `OffCommand` (stale Actor guard).
   The gameplay Step Statistics Scorebox is the official one unchanged
-- Leaderboard popup (`Leaderboard.lua`) is the **official** one (= zmod: GrooveStats, or
-  BoogieStats in its place) minus AC's leftover `SM()` debug line and no-op `ArrowCloudRequest`
-  calls; Arrow Cloud boards are in the separate `ACLeaderboard.lua` (SortMenu "ArrowCloud").
+- Leaderboard popup (`Leaderboard.lua`) stays **Nino's own** (user's choice, 2026-12-17, after
+  trying the official one): GrooveStats and BoogieStats requested in parallel plus one Arrow Cloud
+  board per player, all cycled with left/right, Arrow Cloud blue (`#2a6099`) header + ITG/EX/H.EX
+  badge, stale-Actor guard. The official popup only shows GrooveStats *or* BoogieStats (Boogie
+  replaces GS when `EnableBoogieStats` is on) and has no AC boards (those are in the separate
+  `ACLeaderboard.lua`, SortMenu "ArrowCloud", which we also keep). On AC imports, keep ours.
   `ArrowCloudRequest` (AC's old logging-only helper) is intentionally not defined: don't call it
 - Official Arrow Cloud theme 20261003 merged in (branch `import/arrowcloud-only`, remote `arrowcloud`
   = `Arrow-Cloud/theme`): ACLeaderboard (SortMenu), Hard EX score, result dialog, Content Browser,
