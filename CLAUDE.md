@@ -29,6 +29,16 @@ All of the following was added by Nino on top of zarzob's ZMOD:
 - Official Arrow Cloud theme 20261003 merged in (branch `import/arrowcloud-only`, remote `arrowcloud`
   = `Arrow-Cloud/theme`): ACLeaderboard (SortMenu), Hard EX score, result dialog, Content Browser,
   Golf Scoring. `SL.ArrowCloud.Enabled` reads `EnableArrowCloud` live so official code honors it
+- Official Arrow Cloud theme 20261026 merged in (branch `import/arrowcloud-20261026`, built on
+  zmod `5.9.0-august`, so that commit holds only AC's delta): new `Modules/GolfScoring.lua` +
+  `Modules/Golf/ParBadge.lua`, `findEvalCommon` fix in `Modules/ArrowCloud.lua`, GS score submit
+  delayed 0.5s so AC's request goes first, AC request from PaneDisplay, pending-request count in
+  the gameplay Scorebox, FolderStats also in Series sort. The AC download also carries *stale*
+  copies of zmod files (EventOverlay, ColumnCues, ColumnFlashOnMiss, PlayerOptions overlay,
+  TimingWindows row, ThemePrefs defaults, README, .gitignore, languages...): on each import keep
+  ours for those and take only AC-specific changes. Select-music Scorebox/Leaderboard stay Nino's.
+  AC dropped the golf scorecard on Evaluation (`PerPlayer/Upper/GolfScore.lua`); we keep it (the
+  `Golf.GetScoreForCurrentChart` API is unchanged)
 - ITGmania Content Browser (`Modules/ITGmania Content Browser*`, `Modules/ContentBrowserIcons/`)
   updated past the v0.9.1 bundled by Arrow Cloud to v0.17 from GRosewood/itgmania-content-browser
   (copy of `cmd/content-browser-installer/payload/Modules`, no local edits; version in its `VERSION`

@@ -558,8 +558,8 @@ local af = Def.ActorFrame {
 
 				self:GetParent():GetChild("P1SubmitText"):settext(THEME:GetString("GrooveStats", "Submitting"))
 				self:GetParent():GetChild("P2SubmitText"):settext(THEME:GetString("GrooveStats", "Submitting"))
-					
-				self:playcommand("MakeGrooveStatsRequest", {
+
+				self.pendingGrooveStatsRequest = {
 					endpoint="?action=scoreSubmit&"..NETWORK:EncodeQueryParameters(query),
 					method="POST",
 					headers=headers,
@@ -567,7 +567,20 @@ local af = Def.ActorFrame {
 					timeout=30,
 					callback=AutoSubmitRequestProcessor,
 					args=SCREENMAN:GetTopScreen():GetChild("Overlay"):GetChild("ScreenEval Common"),
-				})
+				}
+				-- The engine appears to only actually dispatch one HTTP request at a time,
+				-- so whichever request we hand off first monopolizes that slot. GrooveStats
+				-- can take 10+ seconds to respond; ArrowCloud is normally near-instant. Give
+				-- ArrowCloud's ModuleCommand-triggered request (fired separately, slightly
+				-- later in screen-entry than this OnCommand) a head start so it isn't stuck
+				-- waiting behind a slow GrooveStats request that hasn't even been asked for yet.
+				self:sleep(0.5):queuecommand("SendGrooveStatsRequest")
+			end
+		end,
+		SendGrooveStatsRequestCommand=function(self)
+			if self.pendingGrooveStatsRequest then
+				self:playcommand("MakeGrooveStatsRequest", self.pendingGrooveStatsRequest)
+				self.pendingGrooveStatsRequest = nil
 			end
 		end
 	}

@@ -335,25 +335,28 @@ end
 
 -- Finds the theme's "ScreenEval Common" ActorFrame on the current screen, for the optional
 -- input-priority hooks it may expose (DirectInputToACResultDialog / DirectInputFromACResultDialog).
--- Returns nil unless every step of the walk yields a real actor. The step that matters: when an
--- ActorFrame has more than one child with the requested name, GetChild returns a plain Lua table
--- of them rather than an actor. That's what happens on ScreenProfileSave -- OffCommand reaches
--- the "restore" path after the eval screen is already gone and the top screen has changed --
--- and a table has no GetChild method, so a plain `overlay and overlay:GetChild(...)` guard
--- passes (a table is truthy) and then throws, aborting the rest of whatever command we're in.
--- (Seen 13 times in one session's log: 'attempt to call method GetChild (a nil value)'.)
--- Actors are Lua tables (not userdata) in this engine, so a type check alone can't tell an
--- actor from GetChild's plain list of same-named children; only a real actor has methods.
-local function isActor(a)
-  return (type(a) == "table" or type(a) == "userdata") and type(a.GetChild) == "function"
+-- Returns nil unless every step of the walk yields an actor carrying the method we need next.
+-- The step that matters: when an ActorFrame has more than one child with the requested name,
+-- GetChild returns a plain Lua table of them rather than an actor. That's what happens on
+-- ScreenProfileSave -- OffCommand reaches the "restore" path after the eval screen is already
+-- gone and the top screen has changed -- and a table has no GetChild method, so a plain
+-- `overlay and overlay:GetChild(...)` guard passes (a table is truthy) and then throws,
+-- aborting the rest of whatever command we're in. (Seen 13 times in one session's log:
+-- 'attempt to call method GetChild (a nil value)'.)
+--
+-- Note this cannot be a type() check: actors ARE tables here (ITGmania registers Actor with
+-- LUA_REGISTER_INSTANCED_BASE_CLASS, which pushes a LuaClass table rather than a userdata), so
+-- a userdata test rejects everything and silently disables these hooks entirely.
+local function hasMethod(obj, name)
+  return type(obj) == "table" and type(obj[name]) == "function"
 end
 
 local function findEvalCommon(top)
-  if not isActor(top) then return nil end
+  if not hasMethod(top, "GetChild") then return nil end
   local overlay = top:GetChild("Overlay")
-  if not isActor(overlay) then return nil end
+  if not hasMethod(overlay, "GetChild") then return nil end
   local evalCommon = overlay:GetChild("ScreenEval Common")
-  if not isActor(evalCommon) then return nil end
+  if not hasMethod(evalCommon, "queuecommand") then return nil end
   return evalCommon
 end
 
@@ -817,7 +820,13 @@ local function sendScoreData(data, apiKey, hash, player, isSilent, onComplete)
 
       -- Log errors only
       if not ok then
-        debugPrint("ArrowCloud submit failed: status=" .. tostring(status) .. (err and (" error=" .. err) or ""))
+        -- Include the chart hash and URL: a 404 here means the server doesn't recognise the
+        -- chart, and without the hash there's no way to tell whether that's an unregistered
+        -- chart or a hash we computed wrongly.
+        debugPrint("ArrowCloud submit failed: status=" .. tostring(status) ..
+          (err and (" error=" .. err) or "") ..
+          " hash=" .. tostring(hash) ..
+          (body and body ~= "" and (" body=" .. tostring(body)) or ""))
       end
 
       -- Notify UI listeners on evaluation screens (unless silent)

@@ -83,7 +83,6 @@ local GetScoresRequestProcessor = function(res, params)
 
 	for i=1,2 do
 		local paneDisplay = master:GetChild("PaneDisplayP"..i)
-
 		local machineScore = paneDisplay:GetChild("MachineHighScore")
 		local machineName = paneDisplay:GetChild("MachineHighScoreName")
 
@@ -355,6 +354,15 @@ af[#af+1] = RequestResponseActor(17, 50)..{
 
 		-- Only send the request if it's applicable.
 		if sendRequest then
+			-- ArrowCloud minimal logging: invoke for each player hash we are about to request
+			if SL and SL.ArrowCloud and SL.ArrowCloud.Enabled then
+				for i=1,2 do
+					local pn = "P"..i
+					if SL[pn] and SL[pn].Streams and SL[pn].Streams.Hash and #SL[pn].Streams.Hash>0 then
+						ArrowCloudRequest(SL[pn].Streams.Hash)
+					end
+				end
+			end
 			requestCacheKey = CRYPTMAN:SHA256String(requestCacheKey.."-player-scores")
 			local params = {requestCacheKey=requestCacheKey, master=master}
 			RemoveStaleCachedRequests()
@@ -374,7 +382,7 @@ af[#af+1] = RequestResponseActor(17, 50)..{
 				})
 			end
 		end
-	end
+	end,
 }
 
 for player in ivalues(PlayerNumber) do
@@ -450,7 +458,7 @@ for player in ivalues(PlayerNumber) do
 		end
 	}
 
-		-- -----------------------------------------------------------------------
+	-- -----------------------------------------------------------------------
 	-- tabs along the top of the PaneDisplay, one per available stepchart
 
 	if ThemePrefs.Get("PreferredStyle")=="auto" then
