@@ -71,6 +71,11 @@ for player in ivalues(Players) do
 	end
 end
 
+-- Simply Nino: keep a copy of the scores each player had before this song, for ScreenEvaluation's Pane11
+for player in ivalues(Players) do
+	t[#t+1] = LoadActor("./PerPlayer/PreviousScores.lua", player)
+end
+
 -- UI elements shared by both players
 t[#t+1] = LoadActor("./Shared/VersusStepStatistics.lua")
 t[#t+1] = LoadActor("./Shared/Header.lua")

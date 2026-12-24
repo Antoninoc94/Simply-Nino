@@ -79,6 +79,18 @@ All of the following was added by Nino on top of zarzob's ZMOD:
   AFT in `ScreenEvaluationStage background.lua` now also proxies `SL.ArrowCloudEval`, and the
   module replays the thumbnail on top of the dialog.
 
+### Evaluation "vs. personal best" pane
+- `BGAnimations/ScreenEvaluation common/Panes/Pane11/default.lua` compares the current play with the
+  player's previous best on the same chart (ITG%, EX, judgments, holds/rolls, mines, colored diff).
+  "Best" = best EX when `ShowExScore` is on, best ITG% otherwise; passes are preferred over fails.
+  ITG mode only, not in courses or routine. `NumPanes` in `ScreenEvaluation common/default.lua` is 11
+  (upstream: 10): keep it, and re-check the pane number, on imports.
+- The old scores are copied to `SL[pn].PreviousScores` when gameplay loads
+  (`ScreenGameplay underlay/PerPlayer/PreviousScores.lua`), because on Evaluation the profile's
+  HighScoreList already contains the new score. Works with scores made before this feature; whites
+  come from the HighScore `Score` field. Only the scores the engine keeps are available
+  (`MaxHighScoresPerListForPlayer`, default 3, sorted by ITG%).
+
 ### Repo-only files
 - `.gitattributes` marks `.gitignore`, `.gitattributes`, `.git-blame-ignore-revs`, `CLAUDE.md`,
   `README.md`, `example-*.json` as `export-ignore`, so GitHub's Download ZIP / release archives

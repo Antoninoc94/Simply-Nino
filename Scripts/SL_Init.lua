@@ -130,6 +130,9 @@ local PlayerDefaults = {
 			self.Stages = {
 				Stats = {}
 			}
+			-- scores on the current chart from before playing it, best ITG score first
+			-- (./BGAnimations/ScreenGameplay underlay/PerPlayer/PreviousScores.lua)
+			self.PreviousScores = {}
 			self.PlayerOptionsString = nil
 			self.PlayerOptionsStringDouble = nil
 			self.PlayerOptionsStringRoutine = nil
