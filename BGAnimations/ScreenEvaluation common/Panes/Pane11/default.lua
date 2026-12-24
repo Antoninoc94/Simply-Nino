@@ -63,15 +63,22 @@ for score in ivalues(SL[pn].PreviousScores or {}) do
 end
 
 -- -----------------------------------------------------------------------
--- actors; (0,0) is the horizontal center of the 300x180 pane
+-- actors; (0,0) is the center of the 300x180 pane
 
-local font = ThemePrefs.Get("ThemeFont") .. " Normal"
+local fonts = {
+	normal = ThemePrefs.Get("ThemeFont") .. " Normal",
+	bold   = ThemePrefs.Get("ThemeFont") .. " Bold",
+}
+
 local pane_width, pane_height = 300, 180
-local bar_height = 16
-local x = { label=-142, current=34, best=92, diff=143 }
+local top_height, bottom_height, row_height = 52, 16, 12.4
+-- numbers are right-aligned to these
+local x = { label=-139, current=24, best=84, diff=143 }
 
 local better, worse = color("#66c955"), color("#ff3030")
 local neutral = color("#9a9fa3")
+local dim = color("#5A6166")
+local gold = SL.JudgmentColors["ITG"][2]
 
 local Str = function(key) return THEME:GetString("ScreenEvaluation", key) end
 
@@ -79,70 +86,79 @@ local pane = Def.ActorFrame{
 	InitCommand=function(self) self:y(_screen.cy+34) end
 }
 
-local AddText = function(text, xpos, ypos, align, diffuse, max)
+-- max is the widest the text can get on screen; longer text is squeezed to fit
+local AddText = function(font, zoom, text, xpos, ypos, align, diffuse, max)
 	pane[#pane+1] = LoadFont(font)..{
 		Text=text,
 		InitCommand=function(self)
-			self:zoom(0.7):horizalign(align):xy(xpos, ypos):diffuse(diffuse)
-			if max then self:maxwidth(max/0.7) end
+			self:zoom(zoom):horizalign(align):xy(xpos, ypos):diffuse(diffuse):maxwidth(max/zoom)
 		end
 	}
 end
 
-local AddBar = function(ypos)
+local AddQuad = function(xpos, ypos, width, height, diffuse, alpha)
 	pane[#pane+1] = Def.Quad{
 		InitCommand=function(self)
-			self:zoomto(pane_width, bar_height):y(ypos):diffuse(color("#101519"))
-			if ThemePrefs.Get("VisualStyle") == "Technique" then
-				self:diffusealpha(0.5)
-			elseif ThemePrefs.Get("VisualStyle") == "Transistor" then
-				self:diffusealpha(0.7)
-			end
+			self:xy(xpos, ypos):zoomto(width, height):diffuse(diffuse):diffusealpha(alpha)
 		end
 	}
+end
+
+-- dark bands behind the scores and the date, as in the other panes
+local band_alpha = ({ Technique=0.5, Transistor=0.7 })[ThemePrefs.Get("VisualStyle")] or 1
+local AddBand = function(ypos, height)
+	AddQuad(0, ypos, pane_width, height, color("#101519"), band_alpha)
 end
 
 if not best then
-	AddText(Str("CompareNoRecord"), 0, 0, center, Color.White, pane_width-20)
+	AddBand(0, 34)
+	AddText(fonts.normal, 1, Str("CompareNoRecord"), 0, 0, center, Color.White, pane_width-20)
 	return pane
 end
 
-local top = -pane_height/2 + bar_height/2
+-- good:  1 if higher is better, -1 if lower is better, 0 if it's neither
+local GetDiff = function(now, before, good, fmt)
+	-- avoid floating point leftovers like 1.8299999
+	local diff = math.floor((now - before) * 100 + 0.5) / 100
+	if diff == 0 then return "=", dim end
 
-AddBar(top)
-AddText(Str("CompareCurrent"), x.current, top, right, Color.White, 56)
-AddText(Str("CompareBest"),    x.best,    top, right, Color.White, 54)
-AddText(Str("CompareDiff"),    x.diff,    top, right, Color.White, 46)
+	local text = (diff > 0 and "+" or "-") .. fmt:format(math.abs(diff))
+	return text, (diff * good > 0 and better) or (diff * good < 0 and worse) or neutral
+end
+
+-- -----------------------------------------------------------------------
+-- top: column names and percentages, with the score used to choose the record in evidence
+
+local top = -pane_height/2
+AddBand(top + top_height/2, top_height)
+
+AddText(fonts.normal, 0.6, Str("CompareCurrent"), x.current, top+7, right, neutral, 70)
+AddText(fonts.normal, 0.6, Str("CompareBest"),    x.best,    top+7, right, neutral, 54)
+AddText(fonts.normal, 0.6, Str("CompareDiff"),    x.diff,    top+7, right, neutral, 54)
+
+local AddScore = function(ypos, zoom, small_zoom, label, key, diffuse)
+	local diff, diff_color = GetDiff(current[key], best[key], 1, "%.2f")
+
+	AddText(fonts.bold, small_zoom, label,                       x.label,   ypos, left,  diffuse,    70)
+	AddText(fonts.bold, zoom,       ("%.2f"):format(current[key]), x.current, ypos, right, diffuse,    86)
+	AddText(fonts.bold, small_zoom, ("%.2f"):format(best[key]),    x.best,    ypos, right, neutral,    54)
+	AddText(fonts.bold, small_zoom, diff,                        x.diff,    ypos, right, diff_color, 54)
+end
+
+local scores = {
+	{ "ITG", "itg", Color.White },
+	{ "EX",  "ex",  SL.JudgmentColors["ITG"][1] },
+}
+local first, second = scores[show_ex and 2 or 1], scores[show_ex and 1 or 2]
+AddScore(top+24, 0.52, 0.34, unpack(first))
+AddScore(top+42, 0.28, 0.24, unpack(second))
+
+-- -----------------------------------------------------------------------
+-- middle: judgment counts
 
 -- A fail stops counting judgments midway, so having fewer Greats (for example) than the other
 -- score doesn't mean anything.  Only color the two percentages in that case.
 local comparable = not current.failed and not best.failed
-
--- good:  1 if higher is better, -1 if lower is better, 0 if it's neither
-local AddRow = function(ypos, label, label_color, now, before, good, fmt)
-	-- avoid floating point leftovers like 1.8299999
-	local diff = math.floor((now - before) * 100 + 0.5) / 100
-	local diff_color = neutral
-	if diff * good > 0 then diff_color = better elseif diff * good < 0 then diff_color = worse end
-
-	AddText(label:upper(),      x.label,   ypos, left,  label_color, 112)
-	AddText(fmt:format(now),    x.current, ypos, right, Color.White, 56)
-	AddText(fmt:format(before), x.best,    ypos, right, Color.White, 54)
-	AddText(diff == 0 and "=" or fmt:gsub("%%", "%%+"):format(diff), x.diff, ypos, right, diff_color, 46)
-end
-
--- the score used to choose the record goes first
-local AddItg = function(ypos) AddRow(ypos, "ITG", Color.White, current.itg, best.itg, 1, "%.2f") end
-local AddEx  = function(ypos) AddRow(ypos, "EX", SL.JudgmentColors["ITG"][1], current.ex, best.ex, 1, "%.2f") end
-if show_ex then
-	AddEx(-67) AddItg(-53)
-else
-	AddItg(-67) AddEx(-53)
-end
-
-pane[#pane+1] = Def.Quad{
-	InitCommand=function(self) self:zoomto(pane_width-16, 1):y(-44):diffuse(1,1,1,0.33) end
-}
 
 local rows = {
 	{ "W0",      THEME:GetString("TapNoteScore", "W1").."+", SL.JudgmentColors["ITG"][1],  1 },
@@ -159,10 +175,26 @@ local rows = {
 
 for i, row in ipairs(rows) do
 	local key, label, label_color, good = unpack(row)
-	AddRow(-48 + i*13, label, label_color, current.counts[key] or 0, best.counts[key] or 0, comparable and good or 0, "%d")
+	local now, before = current.counts[key] or 0, best.counts[key] or 0
+	local diff, diff_color = GetDiff(now, before, comparable and good or 0, "%d")
+	local ypos = top + top_height + (i-0.5)*row_height
+
+	if i % 2 == 0 then AddQuad(0, ypos, pane_width, row_height, Color.White, 0.04) end
+	AddQuad(-pane_width/2 + 2, ypos, 4, row_height-1, label_color, 0.9)
+	-- tint behind changes that are clearly good or bad
+	if diff_color == better or diff_color == worse then
+		AddQuad(120, ypos, 52, row_height-1, diff_color, 0.18)
+	end
+
+	AddText(fonts.normal, 0.7,  label:upper(),        x.label,   ypos, left,  label_color, 104)
+	AddText(fonts.bold,   0.24, ("%d"):format(now),    x.current, ypos, right, now == 0 and dim or Color.White, 54)
+	AddText(fonts.bold,   0.24, ("%d"):format(before), x.best,    ypos, right, before == 0 and dim or neutral, 54)
+	AddText(fonts.bold,   0.24, diff,                 x.diff,    ypos, right, diff_color, 48)
 end
 
--- when the record was set, plus anything that makes the comparison less direct
+-- -----------------------------------------------------------------------
+-- bottom: when the record was set, plus anything that makes the comparison less direct
+
 local year, month, day = best.date:match("(%d+)-(%d+)-(%d+)")
 local info = year
 	and ("%d %s %s"):format(tonumber(day), THEME:GetString("HighScoreList", "Month"..tonumber(month)), year)
@@ -171,7 +203,18 @@ local rate = best.modifiers:match("([%d%.]+)xMusic")
 if rate then info = info .. "  -  " .. rate .. "x" end
 if best.failed then info = info .. "  -  " .. Str("CompareFailed") end
 
-AddBar(-top)
-AddText(Str("CompareBestDate"):format(info), 0, -top, center, Color.White, pane_width-20)
+local bottom = pane_height/2 - bottom_height/2
+AddBand(bottom, bottom_height)
+AddText(fonts.normal, 0.7, Str("CompareBestDate"):format(info), x.label, bottom, left, Color.White, 170)
+
+if current[first[2]] > best[first[2]] and not current.failed and not pss:IsDisqualified() then
+	pane[#pane+1] = LoadFont(fonts.bold)..{
+		Text=Str("CompareNewRecord"),
+		InitCommand=function(self)
+			self:zoom(0.22):horizalign(right):xy(x.diff, bottom):maxwidth(100/0.22)
+			self:diffuseshift():effectperiod(4/3):effectcolor1(gold):effectcolor2(Color.White)
+		end
+	}
+end
 
 return pane
