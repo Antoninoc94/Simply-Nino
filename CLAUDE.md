@@ -90,6 +90,12 @@ All of the following was added by Nino on top of zarzob's ZMOD:
   HighScoreList already contains the new score. Works with scores made before this feature; whites
   come from the HighScore `Score` field. Only the scores the engine keeps are available
   (`MaxHighScoresPerListForPlayer`, default 3, sorted by ITG%).
+- 10ms Fantastics / Hard EX: HighScores can't hold the 10ms count, so
+  `ScreenEvaluation common/PerPlayer/TenMsCounts.lua` saves it to
+  `<profile>/SimplyNino-10ms/<chart hash>.json` (HighScore date -> count, pruned to the scores the
+  engine still keeps) and adds it to `SL[pn].PreviousScores`; it must load before the Panes. The pane
+  shows an H.EX line with `ShowHardEXScore`, and alternates the Fantastic rows between 10ms and 15ms
+  with `SmallerWhite`; `--` for records older than this feature. H.EX never chooses the record.
 
 ### Repo-only files
 - `.gitattributes` marks `.gitignore`, `.gitattributes`, `.git-blame-ignore-revs`, `CLAUDE.md`,

@@ -179,6 +179,10 @@ for player in ivalues(Players) do
 	-- Save Ghost Data if player has improved their score
 	t[#t+1] = LoadActor("./PerPlayer/SaveGhostData.lua", player)
 
+	-- Simply Nino: save the 10ms Fantastic count, and load those of the previous scores for Pane11.
+	-- This needs to come before the Panes.
+	t[#t+1] = LoadActor("./PerPlayer/TenMsCounts.lua", player)
+
 	-- Generate the .itl file for the player.
 	-- When the event isn't active, this actor is nil.
 	t[#t+1] = LoadActor("./PerPlayer/ItlFile.lua", player)
